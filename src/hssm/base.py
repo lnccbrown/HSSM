@@ -727,9 +727,11 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             The sampler to use. Can be one of "pymc", "numpyro",
             "blackjax", "nutpie", or "laplace". If using `blackbox` likelihoods,
             this cannot be "numpyro", "blackjax", or "nutpie". By default it is None,
-            and sampler will automatically be chosen: when the model uses the
-            `approx_differentiable` likelihood, and `jax` backend, "numpyro" will
-            be used. Otherwise, "pymc" (the default PyMC NUTS sampler) will be used.
+            and sampler will automatically be chosen: when the model's likelihood
+            runs in JAX (the `jax` backend: the networks of `approx_differentiable`
+            likelihoods, and the analytical likelihoods of `circular_diffusion`,
+            `lba4` and `racing_diffusion_3`), "numpyro" will be used. Otherwise,
+            "pymc" (the default PyMC NUTS sampler) will be used.
 
             Note that the old sampler names such as "mcmc", "nuts_numpyro",
             "nuts_blackjax" will be deprecated and removed in future releases. A warning
@@ -806,14 +808,13 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             kwargs["initvals"] = self._initvals
             _logger.info("Using default initvals. \n")
 
+        # A JAX likelihood stays in JAX under the JAX samplers. Under PyMC's own
+        # NUTS it runs in forked worker processes, where JAX can deadlock: on
+        # macOS a default `sample()` never returned for `circular_diffusion`,
+        # `lba4` and `racing_diffusion_3`, whose analytical likelihoods are JAX.
+        uses_jax = self.loglik_kind != "blackbox" and self.model_config.backend == "jax"
         if sampler is None:
-            if (
-                self.loglik_kind == "approx_differentiable"
-                and self.model_config.backend == "jax"
-            ):
-                sampler = "numpyro"
-            else:
-                sampler = "pymc"
+            sampler = "numpyro" if uses_jax else "pymc"
 
         if self.loglik_kind == "blackbox":
             if sampler in ["blackjax", "numpyro", "nutpie"]:
@@ -840,12 +841,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                     )
                 }
 
-        if (
-            self.loglik_kind == "approx_differentiable"
-            and self.model_config.backend == "jax"
-            and sampler == "pymc"
-            and kwargs.get("cores", None) != 1
-        ):
+        if uses_jax and sampler == "pymc" and kwargs.get("cores", None) != 1:
             _logger.warning(
                 "Parallel sampling might not work with `jax` backend and the PyMC NUTS "
                 + "sampler on some platforms. Please consider using `numpyro`, "

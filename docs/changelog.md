@@ -136,6 +136,8 @@ This version includes the following changes:
 
 66. **Documentation: the PyMC tutorial shows how to add a hierarchy** (#370; by @kiante-fernandez). A short section builds a hierarchical model directly on HSSM's `DDM` random variable in PyMC.
 
+67. **Models with an analytical likelihood written in JAX sample with NumPyro by default.** `circular_diffusion`, `lba4` and `racing_diffusion_3` have analytical likelihoods implemented in JAX. `sample()` chose PyMC's NUTS for them, which runs the likelihood in forked worker processes, where JAX can deadlock: on macOS a default `model.sample()` never returned for these three models. HSSM now picks NumPyro whenever the likelihood runs in JAX, as it already did for network likelihoods, and the warning about parallel sampling with `sampler="pymc"` covers these models too. For `lba4` and `racing_diffusion_3` this changes the default sampler; pass `sampler="pymc", cores=1` to keep PyMC's NUTS.
+
 #### Breaking changes that require migration:
 
 1. **Choice-only models accept only the uniform lapse** (#1416). The lapse of a choice-only model, `RLSSM` included, is `1 / n_choices`; any other number, dict or `bmb.Prior` passed as `lapse` now raises `ValueError`. On 0.5.0, `RLSSM` accepted a scalar lapse in (0, 1], which does not sum to one over choices unless it equals `1 / n_choices`. Omit `lapse`.
