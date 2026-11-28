@@ -702,12 +702,51 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
     def find_MAP(self, **kwargs):
         """Perform Maximum A Posteriori estimation.
 
+        The optimizer starts from `model.initvals`, the initial values HSSM also
+        gives the samplers. PyMC's own default starting point can lie where the
+        log-density or its gradient is not finite for the data, and the
+        optimizer then returns that point unchanged.
+
+        Parameters
+        ----------
+        kwargs
+            Arguments passed to `pymc.find_MAP`. A starting point goes in
+            `initvals` (PyMC 6.4 and later) or `start` (earlier versions);
+            passing `None` there restores PyMC's default starting point.
+
         Returns
         -------
         dict
             A dictionary containing the MAP estimates of the model parameters.
         """
-        self._map_dict = pm.find_MAP(model=self.pymc_model, **kwargs)
+        if "initvals" not in kwargs and "start" not in kwargs:
+            # ponytail: PyMC 6.4 renamed `start` to `initvals`; drop the probe
+            # once the floor is pymc>=6.4.
+            parameters = inspect.signature(pm.find_MAP).parameters
+            kwargs["initvals" if "initvals" in parameters else "start"] = self.initvals
+        start = kwargs.get("initvals") or kwargs.get("start")
+
+        result = pm.find_MAP(model=self.pymc_model, **kwargs)
+
+        point = result[0] if isinstance(result, tuple) else result  # return_raw
+        if (
+            start
+            and isinstance(point, dict)
+            and all(
+                name in point and np.allclose(point[name], value)
+                for name, value in start.items()
+            )
+        ):
+            warnings.warn(
+                "find_MAP returned its starting point: the optimizer did not "
+                "move. Unless that point is already the optimum, the "
+                "log-density is flat there or its gradient is not finite. Pass "
+                "a different starting point.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        self._map_dict = result
         return self._map_dict
 
     def sample(
