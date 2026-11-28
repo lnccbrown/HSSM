@@ -702,12 +702,43 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
     def find_MAP(self, **kwargs):
         """Perform Maximum A Posteriori estimation.
 
+        The optimizer starts from the model's initial values (`model.initvals`,
+        the point sampling starts from) unless a starting point is passed.
+
+        Parameters
+        ----------
+        **kwargs
+            Passed to `pymc.find_MAP`. To choose the starting point yourself, pass
+            `initvals` (`start` on PyMC before 6.4).
+
         Returns
         -------
         dict
             A dictionary containing the MAP estimates of the model parameters.
         """
+        if "initvals" not in kwargs and "start" not in kwargs:
+            # PyMC's own default start ignores HSSM's initial values. The gradient
+            # can be non-finite there, and the optimizer then returns the start.
+            # PyMC 6.4 renamed `start` to `initvals`.
+            # ponytail: pass `initvals` directly once the PyMC floor is 6.4.
+            accepts_initvals = "initvals" in inspect.signature(pm.find_MAP).parameters
+            kwargs["initvals" if accepts_initvals else "start"] = self.initvals
+        start = kwargs.get("initvals", kwargs.get("start"))
+
         self._map_dict = pm.find_MAP(model=self.pymc_model, **kwargs)
+
+        if isinstance(self._map_dict, dict) and isinstance(start, dict):
+            shared = [name for name in start if name in self._map_dict]
+            if shared and all(
+                np.allclose(self._map_dict[name], start[name]) for name in shared
+            ):
+                warnings.warn(
+                    "find_MAP returned its starting point: the optimizer did not "
+                    "move, so this is probably not a maximum. Try another starting "
+                    "point (`initvals`) or another `method`.",
+                    UserWarning,
+                    stacklevel=2,
+                )
         return self._map_dict
 
     def sample(
