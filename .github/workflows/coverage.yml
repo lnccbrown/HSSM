@@ -40,7 +40,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Run the full suite with coverage
-        run: uv run pytest --cov=src/hssm --cov-report=term-missing --cov-report=xml
+        # Parallel like the fast suite (run_tests.yml): run serially, the suite
+        # no longer fits the 90-minute limit above.
+        run: uv run pytest -n logical --dist loadscope --cov=src/hssm --cov-report=term-missing --cov-report=xml
         env:
           # sys.monitoring tracer (3.12+): lower overhead than the default C tracer.
           COVERAGE_CORE: sysmon
