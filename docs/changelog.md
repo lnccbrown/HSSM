@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.6.1
+
+This version includes the following changes:
+
+1. **`find_MAP` starts from `model.initvals`** (#1102; found by @fmuia in #1218). `find_MAP` called `pm.find_MAP` without a starting point, so the optimizer began at PyMC's default point (`a = 2`, `t = 2` for a DDM) and ignored the initial values HSSM gives the samplers. For some data the gradient of the log-density is not finite there (DDMs on `cavanagh_theta`) or the log-density is flat (aDDM), and the optimizer returned that point unchanged; for `lba3` and `levy` it stopped tens to hundreds of nats below the optimum. `find_MAP` now passes `model.initvals`, and warns when the result equals its starting point. A starting point given by the caller is used as before (`initvals=` on PyMC 6.4 and later, `start=` on earlier versions), and `None` restores PyMC's default.
+
 ### 0.6.0
 
 This version includes the following changes:
