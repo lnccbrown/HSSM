@@ -13,6 +13,31 @@ import hssm
 from hssm.distribution_utils import make_distribution, make_hssm_rv
 
 
+# What the synthetic simulator returns at widths above one: each column's
+# location plus a uniform draw from [0, _SYNTHETIC_SPREAD). Width one is 0 or 1.
+_SYNTHETIC_LOCATIONS = {
+    2: (0.30, -0.50),
+    3: (0.30, 0.80, -2.40),
+    4: (0.30, 0.20, 0.80, -2.40),
+}
+_SYNTHETIC_SPREAD = 0.05
+
+
+def _assert_synthetic_values(values, obs_dim: int) -> None:
+    """Check that every value is one the synthetic simulator can return.
+
+    A shape check is not enough: an array with one axis too many reaches the
+    caller with the right shape and values read from the wrong memory.
+    """
+    values = np.asarray(values)
+    if obs_dim == 1:
+        assert np.isin(values, (0.0, 1.0)).all()
+        return
+    locations = np.asarray(_SYNTHETIC_LOCATIONS[obs_dim])
+    assert (values >= locations).all()
+    assert (values <= locations + _SYNTHETIC_SPREAD).all()
+
+
 def _synthetic_simulator(obs_dim: int, *, scalar_output: bool = False) -> Callable:
     """Return a seeded simulator with domain-valid, axis-coded values."""
 
@@ -26,14 +51,9 @@ def _synthetic_simulator(obs_dim: int, *, scalar_output: bool = False) -> Callab
         if obs_dim == 1:
             values = rng.integers(0, 2, size=(n_rows, 1)).astype(float)
         else:
-            locations = {
-                2: (0.30, -0.50),
-                3: (0.30, 0.80, -2.40),
-                4: (0.30, 0.20, 0.80, -2.40),
-            }[obs_dim]
-            values = np.asarray(locations) + rng.uniform(
+            values = np.asarray(_SYNTHETIC_LOCATIONS[obs_dim]) + rng.uniform(
                 0.0,
-                0.05,
+                _SYNTHETIC_SPREAD,
                 size=(n_rows, obs_dim),
             )
         return values[:, 0] if scalar_output else values
@@ -269,8 +289,8 @@ def test_predictive_shapes_follow_configured_response_width(obs_dim):
         np.testing.assert_array_equal(
             posterior_values.coords[response_dim], np.arange(obs_dim)
         )
-    assert np.isfinite(prior_values).all()
-    assert np.isfinite(posterior_values).all()
+    _assert_synthetic_values(prior_values, obs_dim)
+    _assert_synthetic_values(posterior_values, obs_dim)
 
 
 def test_safe_mode_preserves_width_four_draw_and_response_coordinates():
