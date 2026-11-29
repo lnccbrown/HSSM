@@ -453,13 +453,20 @@ def make_hssm_rv(
                 **kwargs,
             )
 
-            # ssm-simulators returns (rt, response) pairs; keep only the response.
-            if is_choice_only and declared_obs_dim > 1:
+            # A choice-only observation is a scalar, so the observation axis goes.
+            # A named ssm-simulators model returns (rt, response) pairs: keep
+            # the response. With parameters that vary by draw or trial,
+            # ssm-simulators appends that axis for a width-1 simulator too. Left
+            # in, the array has one axis more than the graph was built for, and
+            # the numba backend then reads its values from the wrong memory
+            # instead of raising.
+            all_scalar = all(arr.size == 1 for arr in arg_arrays)
+            if is_choice_only and (declared_obs_dim > 1 or not all_scalar):
                 sims_out = sims_out[..., -1]
 
             # With all-scalar parameters ssm-simulators squeezes a single draw's
             # batch axis away; restore the batch shape PyMC expects.
-            if all(arr.size == 1 for arr in arg_arrays):
+            if all_scalar:
                 batch_shape = (
                     np.broadcast_shapes(*param_shapes)
                     if requested_size is None
