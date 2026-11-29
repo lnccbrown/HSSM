@@ -41,6 +41,10 @@ def _slow_test_memory(request):
     marker so the fast suite is unaffected, and applies wherever the slow test
     lives (not just ``tests/slow/``).
 
+    Figures are the exception: they are closed after every test, slow or not. A
+    figure left open stays the current axes for the next test on the same worker,
+    and a plot call without ``ax`` then draws on it.
+
     Reclamation and RSS logging live in one fixture on purpose: two separate
     autouse fixtures have no guaranteed teardown order, so the logged RSS could
     be sampled either before or after cleanup. Here the sequence is explicit:
@@ -75,6 +79,7 @@ def _slow_test_memory(request):
     yield
 
     if not is_slow:
+        plt.close("all")
         return
 
     # Sample RSS at end of test (before reclaiming). This is a point-in-time
