@@ -36,7 +36,7 @@ jobs:
 
     name: Check notebooks (shard ${{ matrix.shard }})
     strategy:
-      # Shards partition the ~37 executed notebooks so no single job can hit
+      # Shards partition the executed notebooks so no single job can hit
       # the 6-hour limit; fail-fast off so a drift run reports the full blast
       # radius, not just the first broken shard.
       fail-fast: false
@@ -73,7 +73,11 @@ jobs:
           for notebook in $(find docs -name "*.ipynb" -not -path "docs/archive/*" | sort); do
             THIS_INDEX=$INDEX
             INDEX=$((INDEX + 1))
-            if [ $((THIS_INDEX % 4)) -ne ${{ matrix.shard }} ]; then
+            # The few long notebooks are pinned to a shard in
+            # .github/notebook-shards.txt so that the shards take about
+            # equally long; every other notebook goes by its position.
+            PIN=$(awk -v nb="$notebook" '$2 == nb {print $1}' .github/notebook-shards.txt)
+            if [ $(( ${PIN:-$THIS_INDEX} % 4 )) -ne ${{ matrix.shard }} ]; then
               continue
             fi
             # Check if notebook is in skip list

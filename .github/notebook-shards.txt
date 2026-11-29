@@ -1,0 +1,17 @@
+# Shard of each long notebook in .github/workflows/check_notebooks.yml, as
+# "<shard> <path>". A notebook not listed here goes by its position in the
+# sorted list. Pinned by hand from the run times of the check on main on
+# 2026-11-28 (about 66 minutes per shard): pin again when one shard takes much
+# longer than the others.
+0 docs/tutorials/bayesflow_nre_onnx_integration.ipynb  # 37 min
+0 docs/how_to/compare_models.ipynb  # 14 min
+0 docs/tutorials/hmm_ddm_regime_switching.ipynb  # 5 min
+1 docs/tutorials/variational_inference.ipynb  # 53 min
+1 docs/tutorials/save_load_tutorial.ipynb  # 5 min
+2 docs/tutorials/sbi_nre_integration.ipynb  # 47 min
+2 docs/tutorials/rsssm_regime_switching.ipynb  # 9 min
+2 docs/tutorials/scientific_workflow_hssm.ipynb  # 3 min
+3 docs/getting_started/hierarchical_modeling.ipynb  # 17 min
+3 docs/tutorials/pymc.ipynb  # 14 min
+3 docs/tutorials/tutorial_p_outlier_regression.ipynb  # 14 min
+3 docs/tutorials/plotting.ipynb  # 8 min
