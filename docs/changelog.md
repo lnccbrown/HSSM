@@ -176,7 +176,7 @@ This version includes the following changes:
 
 #### Dependency changes:
 
-1. **`ssm-simulators` floor raised to `>=0.17.0`**. 0.16.0 brought the `softmax_inv_temperature_{2,3,4}` simulators (lnccbrown/ssm-simulators#421), which replace HSSM's own adapter (#1416); 0.17.0 calls the gamma shape of `gamma_drift` and `gamma_drift_angle` `k` (#1456), gives `angle` the `v` range (-6, 6) of its network (#1529), and adds the `circular_diffusion` simulator (#1518).
+1. **`ssm-simulators` floor raised to `>=0.17.1`**. 0.16.0 brought the `softmax_inv_temperature_{2,3,4}` simulators (lnccbrown/ssm-simulators#421), which replace HSSM's own adapter (#1416); 0.17.0 calls the gamma shape of `gamma_drift` and `gamma_drift_angle` `k` (#1456), gives `angle` the `v` range (-6, 6) of its network (#1529), and adds the `circular_diffusion` simulator (#1518); 0.17.1 seeds the LBA simulators from `random_state` (lnccbrown/ssm-simulators#457), so `hssm.simulate_data(..., random_state=...)` and `ssms.rl.Simulator` return the same data on every call for the LBA models (`lba2`, `lba3`, `lba4`, `lba_angle_3` and their variants). On 0.17.0 and earlier these models ignored the seed and followed `np.random.seed`; their seeded output now has different values.
 
 2. **`pymc>=6.3.0` is declared** (#1389). HSSM imports PyMC directly but only received it through Bambi, which accepts 6.0. PyMC 6.3.0 passes the JAX samplers' options through `nuts={...}`, which replaces the patch HSSM applied to `pymc.sampling.jax` on 6.0 to 6.2.
 
