@@ -3,6 +3,7 @@
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.collections import PathCollection
 import pandas as pd
 import pytest
 
@@ -241,6 +242,67 @@ def test__plot_quantile_probability_1D_markers_without_edge(data_kwargs, expecte
     )
 
     assert {line.get_markeredgewidth() for line in ax.lines} == {expected}
+    plt.close(fig)
+
+
+def test__plot_quantile_probability_1D_kwargs_kept_with_data_kwargs():
+    """Top-level kwargs still style the observed lines when ``data_kwargs`` is given."""
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(
+        _qp_df_observed({"LL": 0.6, "WW": 0.57}),
+        cond="stim",
+        ax=ax,
+        plot_predictive=False,
+        linewidth=3,
+        data_kwargs={"linestyle": "--"},
+    )
+
+    assert {line.get_linewidth() for line in ax.lines} == {3.0}
+    assert {line.get_linestyle() for line in ax.lines} == {"--"}
+    plt.close(fig)
+
+
+def test__plot_quantile_probability_1D_kwargs_kept_with_predictive_samples_kwargs():
+    """Top-level kwargs still style the predictive points when a dict is given."""
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(
+        _qp_df_with_wide_predictions(),
+        cond="stim",
+        ax=ax,
+        predictive_style="points",
+        alpha=0.5,
+        predictive_samples_kwargs={"marker": "s"},
+    )
+
+    scatters = [c for c in ax.collections if isinstance(c, PathCollection)]
+    assert scatters
+    assert {c.get_alpha() for c in scatters} == {0.5}
+    plt.close(fig)
+
+
+def test__plot_quantile_probability_1D_explicit_dict_overrides_kwargs():
+    """An explicit dict wins over top-level kwargs for the same key."""
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(
+        _qp_df_with_wide_predictions(),
+        cond="stim",
+        ax=ax,
+        predictive_style="points",
+        linewidth=3,
+        alpha=0.5,
+        data_kwargs={"linewidth": 1},
+        predictive_samples_kwargs={"alpha": 0.9},
+    )
+
+    # Observed lines carry the "X" marker; the scatter legend adds "o" lines too
+    observed = [line for line in ax.lines if line.get_marker() == "X"]
+    assert {line.get_linewidth() for line in observed} == {1.0}
+    scatters = [c for c in ax.collections if isinstance(c, PathCollection)]
+    assert scatters
+    assert {c.get_alpha() for c in scatters} == {0.9}
     plt.close(fig)
 
 

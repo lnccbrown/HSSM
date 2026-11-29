@@ -188,9 +188,6 @@ def _plot_quantile_probability_1D(
 
     ax = kwargs.pop("ax", None) or plt.gca()
 
-    if data_kwargs is None:
-        data_kwargs = kwargs.copy()
-
     # Seaborn outlines markers in white, which cuts the line around each marker and
     # hides its step between conditions with nearly equal proportions
     data_kwargs_default = {
@@ -198,8 +195,13 @@ def _plot_quantile_probability_1D(
         "markeredgewidth": 0,
     }
 
+    # Top-level kwargs apply to both plots; the explicit dict overrides them.
     # Normalized, so that an alias such as `mew` overrides the default
-    data_kwargs = data_kwargs_default | normalize_kwargs(data_kwargs, Line2D)
+    data_kwargs = (
+        data_kwargs_default
+        | normalize_kwargs(kwargs, Line2D)
+        | normalize_kwargs(data_kwargs or {}, Line2D)
+    )
 
     # Plot observed data (always as line plot)
     ax = sns.lineplot(
@@ -231,16 +233,16 @@ def _plot_quantile_probability_1D(
 
         # Plot points if requested
         if plot_points:
-            if predictive_samples_kwargs is None:
-                predictive_samples_kwargs = kwargs.copy()
-
             predictive_samples_kwargs_default = {
                 "marker": "o",
                 "alpha": 0.3,
             }
 
+            # Top-level kwargs apply to both plots; the explicit dict overrides them
             predictive_samples_kwargs = (
-                predictive_samples_kwargs_default | predictive_samples_kwargs
+                predictive_samples_kwargs_default
+                | kwargs
+                | (predictive_samples_kwargs or {})
             )
             ax = sns.scatterplot(
                 data=df_predictive,
