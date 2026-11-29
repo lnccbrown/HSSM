@@ -133,12 +133,18 @@ def test_parameter_recovery():
     The (A, b, v) scale ridge mixes slowly, so the r-hat bound is a smoke-test 1.1,
     and the 3-SD tolerance targets gross errors only.
     """
-    # Seed 5 samples cleanly on ssm-simulators 0.17.0 and with the LBA seed fix
-    # (ssm-simulators#457); the seed-1 dataset of the fixed simulator diverges.
+    # Seed 5 with target_accept=0.95 gave no divergence under twelve sampler seeds,
+    # on ssm-simulators 0.17.0 and with the LBA seed fix (ssm-simulators#457).
+    # The fix changes what a seed draws; its seed-1 dataset diverges.
     data = _simulate(3, n_trials=150, n_participants=4, seed=5)
 
     idata = _lba_model(3, data).sample(
-        sampler="numpyro", chains=2, tune=400, draws=400, random_seed=3
+        sampler="numpyro",
+        chains=2,
+        tune=400,
+        draws=400,
+        random_seed=3,
+        target_accept=0.95,
     )
 
     posterior = idata["posterior"]
