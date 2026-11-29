@@ -306,6 +306,29 @@ def test__plot_quantile_probability_1D_explicit_dict_overrides_kwargs():
     plt.close(fig)
 
 
+def test__plot_quantile_probability_1D_predictive_kwargs_normalize_aliases_before_merge():
+    """An explicit canonical option wins over a top-level Matplotlib alias."""
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(
+        _qp_df_with_wide_predictions(),
+        cond="stim",
+        ax=ax,
+        predictive_style="points",
+        lw=3,
+        predictive_samples_kwargs={"linewidth": 1},
+    )
+
+    scatters = [
+        collection
+        for collection in ax.collections
+        if isinstance(collection, PathCollection)
+    ]
+    assert scatters
+    assert all(np.allclose(collection.get_linewidths(), [1.0]) for collection in scatters)
+    plt.close(fig)
+
+
 def test__plot_quantile_probability_1D_lifts_overlapping_labels():
     """Of two condition labels that would overlap, the second sits one row higher."""
     fig, ax = plt.subplots()

@@ -11,6 +11,7 @@ import seaborn as sns
 import xarray as xr
 from matplotlib.axes import Axes
 from matplotlib.cbook import normalize_kwargs
+from matplotlib.collections import PathCollection
 from matplotlib.lines import Line2D
 from matplotlib.patches import Ellipse
 from scipy.stats import chi2
@@ -238,11 +239,12 @@ def _plot_quantile_probability_1D(
                 "alpha": 0.3,
             }
 
-            # Top-level kwargs apply to both plots; the explicit dict overrides them
+            # Normalize each layer before merging so aliases such as ``lw`` and
+            # ``linewidth`` do not collide in the predictive scatter options.
             predictive_samples_kwargs = (
                 predictive_samples_kwargs_default
-                | kwargs
-                | (predictive_samples_kwargs or {})
+                | normalize_kwargs(kwargs, PathCollection)
+                | normalize_kwargs(predictive_samples_kwargs or {}, PathCollection)
             )
             ax = sns.scatterplot(
                 data=df_predictive,
