@@ -3,9 +3,9 @@
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.collections import PathCollection
 import pandas as pd
 import pytest
+from matplotlib.collections import PathCollection
 
 import hssm
 from hssm.plotting.quantile_probability import (
@@ -306,7 +306,7 @@ def test__plot_quantile_probability_1D_explicit_dict_overrides_kwargs():
     plt.close(fig)
 
 
-def test__plot_quantile_probability_1D_predictive_kwargs_normalize_aliases_before_merge():
+def test__plot_quantile_probability_1D_merges_aliases_across_kwargs_layers():
     """An explicit canonical option wins over a top-level Matplotlib alias."""
     fig, ax = plt.subplots()
 
@@ -325,7 +325,9 @@ def test__plot_quantile_probability_1D_predictive_kwargs_normalize_aliases_befor
         if isinstance(collection, PathCollection)
     ]
     assert scatters
-    assert all(np.allclose(collection.get_linewidths(), [1.0]) for collection in scatters)
+    assert all(
+        np.allclose(collection.get_linewidths(), [1.0]) for collection in scatters
+    )
     plt.close(fig)
 
 
