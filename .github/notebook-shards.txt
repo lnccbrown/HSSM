@@ -1,8 +1,9 @@
 # Shard of each long notebook in .github/workflows/check_notebooks.yml, as
 # "<shard> <path>". A notebook not listed here goes by its position in the
-# sorted list. Pinned by hand from the run times of the check on main on
-# 2026-11-28 (about 66 minutes per shard): pin again when one shard takes much
-# longer than the others.
+# sorted list. Pinned by hand from the run times of two checks on 2026-11-28,
+# for about 66 minutes of notebooks per shard on an average runner. The hosted
+# runners differ in speed by a factor of two, so one slow shard in one run is
+# no reason to pin again: compare the same notebook across runs first.
 0 docs/tutorials/bayesflow_nre_onnx_integration.ipynb  # 37 min
 0 docs/how_to/compare_models.ipynb  # 14 min
 0 docs/tutorials/hmm_ddm_regime_switching.ipynb  # 5 min
