@@ -58,9 +58,6 @@ def _rw_lba(n: int) -> rl.ModelConfig:
 
 
 def _simulate(n, n_trials, n_participants, seed):
-    # ssms's LBA simulator draws from NumPy's global RNG, not random_state
-    # (ssm-simulators#399).
-    np.random.seed(seed)
     return rl.Simulator(_rw_lba(n)).simulate(
         theta=TRUTH,
         n_trials=n_trials,
