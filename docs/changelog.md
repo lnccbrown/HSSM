@@ -1,5 +1,15 @@
 # Changelog
 
+### 0.7.0
+
+This version includes the following changes:
+
+1. **Inspect a model's network: `hssm.plotting.plot_kde_vs_lan` and `plot_lan_manifold`** (closes #1505; optional extra `hssm[inspect]`). Both take an HSSM model with `loglik_kind="approx_differentiable"` and plot its ONNX network with LANfactory's network inspectors: `plot_kde_vs_lan(model, parameter_df)` draws the network likelihood over response time and choice against kernel density estimates of data simulated with ssm-simulators, and `plot_lan_manifold(model, vary={"v": [...]})` draws it as a 3D plotly surface while one parameter varies (two-choice models), with the other parameters from `parameters=` or the ssm-simulators defaults. The network is the one the model loads, fetched again at the HuggingFace commit recorded when the model was built, and is evaluated one trial at a time through `jax.vmap`, as in the model's likelihood, so no torch model is involved. A model whose likelihood is not an ONNX network, whose name is not an ssm-simulators model, or whose parameters or choices differ from that model's (which LANfactory uses to label the network inputs and to simulate), or a two-choice model whose choices are not -1 and 1 (the only ones LANfactory evaluates) raises `ValueError`. `plot_kde_vs_lan` returns nothing, because LANfactory closes the figure after showing or saving it (`PlotConfig(save=True)`). LANfactory is imported only when a plot is made, and without the extra the call raises an `ImportError` naming `hssm[inspect]`. A new tutorial, *Inspect a model's network*, walks through both plots.
+
+#### Dependency changes:
+
+1. **New optional extra `inspect`** (`lanfactory>=0.9.0`, which depends on torch) for the network-inspection plots (#1505). It is not installed by default or by the `dev` group.
+
 ### 0.6.0
 
 This version includes the following changes:
