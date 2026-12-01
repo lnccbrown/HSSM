@@ -348,7 +348,7 @@ def test_plot_kde_vs_lan(ddm_lan_model, inspectors, tmp_path):
 def test_plot_kde_vs_lan_accepts_a_mapping(ddm_lan_model, inspectors):
     hssm.plotting.plot_kde_vs_lan(
         ddm_lan_model,
-        DDM_PARAMS,
+        parameters=DDM_PARAMS,
         n_samples=200,
         n_reps=1,
         grid=inspectors.GridSpec(n_points_2c=50, rt_step_2c=0.05),
