@@ -324,7 +324,7 @@ def manifold_parameters(
 
 def plot_kde_vs_lan(
     model: HSSMBase,
-    parameter_df: pd.DataFrame | Mapping[str, float],
+    parameters: pd.DataFrame | Mapping[str, float],
     n_samples: int = 10,
     n_reps: int = 10,
     grid: GridSpec | None = None,
@@ -343,7 +343,7 @@ def plot_kde_vs_lan(
     model
         An HSSM model with ``loglik_kind="approx_differentiable"`` whose
         likelihood is an ONNX network.
-    parameter_df
+    parameters
         One parameter set per row, with a column per model parameter, or a
         mapping of parameter names to values for a single set.
     n_samples
@@ -368,7 +368,7 @@ def plot_kde_vs_lan(
     """
     inspectors = _import_network_inspectors()
     inspectors.kde_vs_lan_likelihoods(
-        as_parameter_df(parameter_df),
+        as_parameter_df(parameters),
         model.model_name,
         make_model_predictor(model),
         n_samples=n_samples,
