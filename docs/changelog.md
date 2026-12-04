@@ -8,7 +8,7 @@ This version includes the following changes:
 
 #### Dependency changes:
 
-1. **New optional extra `inspect`** (`lanfactory>=0.9.0`, which depends on torch) for the network-inspection plots (#1505). It is not installed by default or by the `dev` group.
+1. **New optional extra `inspect`** (`lanfactory>=0.12.0`, which depends on torch) for the network-inspection plots (#1505). It is not installed by default or by the `dev` group.
 
 ### 0.6.0
 
