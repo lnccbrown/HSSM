@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from matplotlib.collections import PolyCollection
+from matplotlib.colors import to_hex
 
 from hssm.plotting.model_cartoon import (
     _add_uncertain_histograms,
@@ -61,6 +62,16 @@ def _observed():
     return pd.DataFrame(
         {"rt": [0.5, 0.7, -0.6, 0.9, -0.8, 0.55], "response": [1, 1, -1, 1, -1, 1]}
     )
+
+
+def _layers(ax):
+    return [*ax.get_lines(), *ax.collections]
+
+
+def _color(artist):
+    if isinstance(artist, PolyCollection):
+        return to_hex(artist.get_facecolor()[0])
+    return to_hex(artist.get_color())
 
 
 def _render(uncertainty, **overrides):
@@ -564,15 +575,28 @@ class TestUncertainHistogramLayers:
 
 
 class TestPlotFuncModel:
+    @pytest.mark.parametrize("uncertainty", [None, "samples", "band", "both"])
+    def test_observed_data_is_a_fill_beneath_the_predictive_layers(self, uncertainty):
+        fig, ax, up, down = _render(uncertainty, color_data="#00ff00")
+        for twin in (up, down):
+            observed = [a for a in _layers(twin) if _color(a) == "#00ff00"]
+            predicted = [a for a in _layers(twin) if a not in observed]
+            assert any(isinstance(a, PolyCollection) for a in observed)
+            assert predicted
+            assert max(a.get_zorder() for a in observed) < min(
+                a.get_zorder() for a in predicted
+            )
+        plt.close("all")
+
     def test_band_mode_full_census(self):
         fig, ax, up, down = _render("band")
         for twin in (up, down):
             polys = [c for c in twin.collections if isinstance(c, PolyCollection)]
-            assert len(polys) == 2
+            assert len(polys) == 3  # two bands + the observed fill
             assert all(p.get_linewidth() == 0 for p in polys)
-            # mean (zorder 3) + observed (zorder 4)
+            # observed outline (zorder 0.5) beneath the mean (zorder 3)
             zorders = sorted(ln.get_zorder() for ln in twin.get_lines())
-            assert zorders == [3, 4]
+            assert zorders == [0.5, 3]
         # geometry: 4 boundary ribbons (zorder 1010) + one drift band per
         # interval (zorder 1012) on the main axis — all filled, none dashed
         polys_main = [c for c in ax.collections if isinstance(c, PolyCollection)]
@@ -606,8 +630,12 @@ class TestPlotFuncModel:
         assert len(up.get_lines()) == n_draws + 2
         expected_alpha = float(np.clip(4.0 / n_draws, 0.02, 0.25))
         assert up.get_lines()[0].get_alpha() == pytest.approx(expected_alpha)
-        # no histogram or boundary bands anywhere ...
-        assert not [c for c in up.collections if isinstance(c, PolyCollection)]
+        # no histogram or boundary bands anywhere (the observed fill is zorder 0) ...
+        assert not [
+            c
+            for c in up.collections
+            if isinstance(c, PolyCollection) and c.get_zorder() > 0
+        ]
         assert not [c for c in ax.collections if isinstance(c, PolyCollection)]
         # ... but the ndt envelope (graded axvspans) is drawn in every mode
         assert len(ax.patches) == len(INTERVALS)
@@ -617,10 +645,10 @@ class TestPlotFuncModel:
 
     def test_uncertainty_none_reproduces_legacy_census(self):
         fig, ax, up, down = _render(None)
-        # twins: plug-in mean + observed lines only, no collections
+        # twins: plug-in mean + observed layer only
         for twin in (up, down):
             assert len(twin.get_lines()) == 2
-            assert not twin.collections
+            assert [c.get_zorder() for c in twin.collections] == [0]  # observed
         # main axis: reference geometry only — 2 bounds + drift + ndt line...
         assert len(ax.get_lines()) == 4
         # ...and the start-point scatter
@@ -863,7 +891,7 @@ class TestPlotFuncModel:
             linestyle_histogram="--",
         )
         mean_line = [ln for ln in up.get_lines() if ln.get_zorder() == 3][0]
-        obs_line = [ln for ln in up.get_lines() if ln.get_zorder() == 4][0]
+        obs_line = [ln for ln in up.get_lines() if ln.get_zorder() == 0.5][0]
         assert mean_line.get_color() == "red"
         assert mean_line.get_linestyle() == "--"
         assert obs_line.get_color() == "green"
@@ -956,12 +984,22 @@ class TestPlotFuncModelN:
         plot_func_model_n(**kwargs)
         return fig, ax
 
+    def test_observed_data_is_a_fill_beneath_the_predictive_layers(self):
+        fig, ax = self._render_n("band")
+        predicted_means = [ln for ln in ax.get_lines() if ln.get_zorder() == 3]
+        observed = [a for a in _layers(ax) if a.get_zorder() < 1]
+        fills = [a for a in observed if isinstance(a, PolyCollection)]
+        assert predicted_means
+        assert len(fills) == 3  # one per choice
+        assert {_color(a) for a in fills} == {_color(ln) for ln in predicted_means}
+        plt.close("all")
+
     def test_band_mode_per_choice_collections(self):
         fig, ax = self._render_n("band")
         polys = [c for c in ax.collections if isinstance(c, PolyCollection)]
         ribbons = [c for c in polys if c.get_zorder() == 1010]
         drift_bands = [c for c in polys if c.get_zorder() == 1012]
-        hist_bands = [c for c in polys if c.get_zorder() < 1000]
+        hist_bands = [c for c in polys if 0 < c.get_zorder() < 1000]
         assert len(hist_bands) == 3 * len(INTERVALS)  # per-choice histograms
         assert len(ribbons) == len(INTERVALS)  # single upward bound
         assert len(drift_bands) == 3 * len(INTERVALS)  # per-choice drift cones
@@ -1064,11 +1102,11 @@ class TestPlotFuncModelN:
         def tallest(margin: float) -> float:
             monkeypatch.setattr(mc, "HIST_HEIGHT_MARGIN", margin)
             fig, ax = self._render_n("band", hist_height="auto")
-            # zorder 4 are the per-choice mean histogram curves
+            # zorder 0.5 are the per-choice observed histogram curves
             tops = [
                 float(np.max(ln.get_ydata()) - np.min(ln.get_ydata()))
                 for ln in ax.get_lines()
-                if ln.get_zorder() == 4
+                if ln.get_zorder() == 0.5
             ]
             plt.close("all")
             assert tops, "no histogram curves found"
