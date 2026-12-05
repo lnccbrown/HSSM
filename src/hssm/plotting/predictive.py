@@ -15,12 +15,14 @@ from matplotlib.axes import Axes
 from matplotlib.ticker import MaxNLocator, PercentFormatter
 from scipy.stats import gaussian_kde
 
+from .theme import themed
 from .utils import (
     DEFAULT_PREDICTIVE_COLORS,
     _band_alphas,
     _check_groups_and_groups_order,
     _check_sample_size,
     _curve_xy,
+    _draw_observed,
     _get_plotting_df,
     _get_title,
     _hdi_to_intervals,
@@ -277,7 +279,7 @@ def _plot_predictive_1D(
         **kwargs,
     )
 
-    # Layer 4 — the observed data, always on top.
+    # Layer 0 — the observed data, the light layer beneath the prediction.
     if plot_data:
         styles["color"] = colors[1]
         styles["linestyle"] = (
@@ -297,15 +299,15 @@ def _plot_predictive_1D(
                 observed.to_numpy(), bins=bin_edges, mass=circular_bounds is not None
             )
         x_o, y_o = to_xy(data_hist)
-        ax.plot(
+        _draw_observed(
+            ax,
             x_o,
             y_o,
             color=styles["color"],
             linestyle=styles["linestyle"],
             linewidth=styles["linewidth"],
             alpha=user_alpha,
-            zorder=4 if user_zorder is None else user_zorder,
-            label="observed",
+            zorder=user_zorder,
             **kwargs,
         )
 
@@ -529,6 +531,7 @@ def _process_lines(
         )
 
 
+@themed
 def plot_predictive(
     model,
     dt: xr.DataTree | None = None,
@@ -597,7 +600,8 @@ def plot_predictive(
         The type of predictive distribution to plot, by default "posterior_predictive".
         Can be "posterior_predictive" or "prior_predictive".
     plot_data : optional
-        Whether to plot the observed data, by default True.
+        Whether to plot the observed data, by default True. The data are drawn
+        as a light filled layer beneath the prediction.
     n_samples : optional
         When `dt` is provided, the number or proportion of posterior predictive samples
         randomly drawn to be used from each chain for plotting. When `dt` is not
@@ -687,7 +691,8 @@ def plot_predictive(
         `plot_data` is `True`. When a length-2 iterable, indicates the colors in the
         order of posterior predictives and observed data. When a dict, the keys must
         be 'predicted' and/or 'observed'. The values must be interpretable by
-        matplotlib. When None, use the default palette, by default None.
+        matplotlib. When None, use the design-system colors: `plot-predicted`
+        for the prediction and `plot-observed` for the data, by default None.
     linestyles : optional
         Linestyles to use for the different levels of the hue variable. When a `str`,
         the linestyle of both distributions. When a length-2 iterable, indicates the
@@ -741,6 +746,11 @@ def plot_predictive(
     Axes | tuple[Axes, Axes] | sns.FacetGrid | list[sns.FacetGrid]
         The paired circular default returns `(rt_ax, polar_ax)`. Single
         plots return their axis; faceted RT plots return a grid or list of grids.
+
+    Notes
+    -----
+    Figures this function creates use the HSSM theme (IBM Plex Sans, ink text
+    on white). Drawing into an `ax` you created keeps that figure's style.
     """
     if kind not in ("hist", "kde"):
         raise ValueError(
