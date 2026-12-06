@@ -158,6 +158,46 @@ def test__plot_quantile_probability_1D_palette_overrides_the_wave():
     plt.close(fig)
 
 
+def test__plot_quantile_probability_1D_data_palette_also_colors_the_points():
+    """A palette for the observed lines alone keeps the points matching them."""
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(
+        _qp_df_with_wide_predictions(),
+        cond="stim",
+        ax=ax,
+        data_kwargs={"palette": ["#000000"] * 5},
+    )
+
+    (points,) = [c for c in ax.collections if isinstance(c, PathCollection)]
+    assert {mcolors.to_hex(c) for c in points.get_facecolors()} == {"#000000"}
+    plt.close(fig)
+
+
+def test__plot_quantile_probability_1D_palette_covers_unused_categories():
+    """Seaborn wants a color for every category, used here or not."""
+    df = _qp_df_with_wide_predictions()
+    facet = df[df["stim"] == "LL"].copy()
+    facet["stim"] = pd.Categorical(facet["stim"], categories=["LL", "WW"])
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(facet, cond="stim", hue="stim", ax=ax)
+
+    assert ax.lines
+    plt.close(fig)
+
+
+def test__plot_quantile_probability_1D_without_hue():
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(
+        _qp_df_with_wide_predictions(), cond="stim", hue=None, ax=ax
+    )
+
+    assert ax.lines
+    plt.close(fig)
+
+
 @pytest.mark.parametrize("where", ["kwargs", "data_kwargs"])
 def test__plot_quantile_probability_1D_palette_covers_hue_order_levels_absent_here(
     where,

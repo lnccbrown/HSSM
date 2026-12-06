@@ -189,7 +189,7 @@ def wave_colors(n: int, stops: Sequence[str] = WAVE) -> list[str]:
 
     For ordered categories, such as quantiles. Pass `LINE_WAVE` for lines.
     """
-    if n == 1:
-        return [stops[0]]
+    if n == 1 or len(stops) == 1:
+        return [stops[0]] * n
     cmap = LinearSegmentedColormap.from_list("hssm-wave", list(stops))
     return [to_hex(cmap(x)) for x in np.linspace(0, 1, n)]

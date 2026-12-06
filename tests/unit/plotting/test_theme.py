@@ -372,6 +372,18 @@ def test_wave_colors_spread_evenly_from_dark_to_light():
     assert (colors[0], colors[-1]) == (theme.LINE_WAVE[0], theme.OBSERVED)
 
 
+def test_wave_colors_repeat_a_single_stop():
+    assert theme.wave_colors(3, ["#480080"]) == ["#480080"] * 3
+
+
+def test_plot_style_keeps_a_font_set_on_purpose():
+    with hssm.plotting.plot_style():
+        fig, ax = plt.subplots()
+        ax.set_title("code", fontfamily="monospace")
+
+    assert ax.title.get_fontfamily() == ["monospace"]
+
+
 def test_line_wave_stops_at_the_lightest_stop_that_reads_as_a_line():
     assert theme.LINE_WAVE[-1] == theme.OBSERVED
     assert tuple(theme.LINE_WAVE) == theme.WAVE[: len(theme.LINE_WAVE)]

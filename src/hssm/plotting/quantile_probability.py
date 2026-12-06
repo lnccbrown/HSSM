@@ -191,25 +191,30 @@ def _plot_quantile_probability_1D(
 
     ax = kwargs.pop("ax", None) or plt.gca()
 
-    # Quantiles are ordered, so they take ordered colors, dark to light along the
-    # wave. A `palette` in the kwargs or the dicts below replaces it. Levels a
-    # `hue_order` names come first: a facet may lack some, and seaborn needs a
-    # color for each.
-    hue_orders = (
-        layer.get("hue_order")
-        for layer in (kwargs, data_kwargs or {}, predictive_samples_kwargs or {})
-    )
-    named = [level for order in hue_orders if order is not None for level in order]
-    levels = list(dict.fromkeys([*named, *sorted(plot_data[hue].unique())]))
-    palette = dict(zip(levels, wave_colors(len(levels), LINE_WAVE)))
-
     # Seaborn outlines markers in white, which cuts the line around each marker and
     # hides its step between conditions with nearly equal proportions
-    data_kwargs_default = {
-        "marker": "X",
-        "markeredgewidth": 0,
-        "palette": palette,
-    }
+    data_kwargs_default: dict[str, Any] = {"marker": "X", "markeredgewidth": 0}
+    if hue is not None:
+        # Quantiles are ordered, so they take ordered colors, dark to light along the
+        # wave. A `palette` in the kwargs or the dicts below replaces it. Levels a
+        # `hue_order` names come first: a facet may lack some, and seaborn needs a
+        # color for each.
+        hue_orders = (
+            layer.get("hue_order")
+            for layer in (kwargs, data_kwargs or {}, predictive_samples_kwargs or {})
+        )
+        named = [level for order in hue_orders if order is not None for level in order]
+        values = plot_data[hue]
+        # Seaborn colors every category of a categorical, used here or not.
+        data_levels = (
+            list(values.cat.categories)
+            if isinstance(values.dtype, pd.CategoricalDtype)
+            else sorted(values.unique())
+        )
+        levels = list(dict.fromkeys([*named, *data_levels]))
+        data_kwargs_default["palette"] = dict(
+            zip(levels, wave_colors(len(levels), LINE_WAVE))
+        )
 
     # Top-level kwargs apply to both plots; the explicit dict overrides them.
     # Normalized, so that an alias such as `mew` overrides the default
@@ -249,11 +254,10 @@ def _plot_quantile_probability_1D(
 
         # Plot points if requested
         if plot_points:
-            predictive_samples_kwargs_default = {
-                "marker": "o",
-                "alpha": 0.3,
-                "palette": palette,
-            }
+            # The points take the lines' palette, so a quantile keeps one color.
+            predictive_samples_kwargs_default = {"marker": "o", "alpha": 0.3} | (
+                {"palette": data_kwargs["palette"]} if "palette" in data_kwargs else {}
+            )
 
             # Normalize each layer before merging so aliases such as ``lw`` and
             # ``linewidth`` do not collide in the predictive scatter options.
