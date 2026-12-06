@@ -221,6 +221,18 @@ def test_figures_made_in_a_plot_style_block_keep_the_theme():
     assert {to_hex(label.get_color()) for label in ax.get_xticklabels()} == {theme.INK}
 
 
+def test_a_figure_made_before_an_error_in_the_block_keeps_the_theme():
+    font = _themed_font()
+
+    with pytest.raises(RuntimeError), theme.plot_style():
+        fig, ax = plt.subplots()
+        ax.set_title("title")
+        raise RuntimeError
+    fig.canvas.draw()
+
+    assert ax.title.get_fontfamily() == [font]
+
+
 def test_plot_style_leaves_figures_made_before_the_block_alone():
     fig, ax = plt.subplots()
     ax.set_xlabel("x")

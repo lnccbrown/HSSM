@@ -70,10 +70,13 @@ def plot_style() -> Iterator[None]:
     """
     existing = set(plt.get_fignums())
     with mpl.rc_context(MPL_RC):
-        yield
-        for number in plt.get_fignums():
-            if number not in existing:
-                pin_style(Gcf.figs[number].canvas.figure)
+        try:
+            yield
+        finally:
+            # Also on an error, so a figure made before it keeps the theme.
+            for number in plt.get_fignums():
+                if number not in existing:
+                    pin_style(Gcf.figs[number].canvas.figure)
 
 
 def pin_style(fig: Figure) -> None:
