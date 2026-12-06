@@ -161,14 +161,16 @@ def _draw_observed(
 
     A translucent fill from `bottom` up to the curve, and the curve as its
     outline. Both sit under the predictive layers (zorder 1 and up) unless
-    `zorder` places them. The fill carries the legend entry.
+    `zorder` places them. An explicit `alpha` scales the fill as well as the
+    outline. The fill carries the legend entry.
     """
+    fill_alpha = theme.OBSERVED_FILL_ALPHA * (1.0 if alpha is None else alpha)
     ax.fill_between(
         x,
         bottom,
         y,
         color=color,
-        alpha=theme.OBSERVED_FILL_ALPHA,
+        alpha=fill_alpha,
         linewidth=0,
         zorder=0 if zorder is None else zorder,
         label=label,

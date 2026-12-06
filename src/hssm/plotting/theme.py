@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import copy
 import functools
+import inspect
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from matplotlib.figure import Figure
+    from matplotlib.typing import RcKeyType
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -50,7 +52,7 @@ WAVE = _design_tokens.WAVE
 LINE_WAVE = WAVE[: WAVE.index(OBSERVED) + 1]
 
 # A copy, so a caller changing it cannot change the vendored module's dict.
-MPL_RC: dict[str, Any] = copy.deepcopy(_design_tokens.MPL_RC)
+MPL_RC = cast("dict[RcKeyType, Any]", copy.deepcopy(_design_tokens.MPL_RC))
 
 
 @contextmanager
@@ -94,15 +96,31 @@ def themed(func: Callable[P, R]) -> Callable[P, R]:
     """Draw `func`'s figures in the HSSM theme.
 
     Figures the call creates get the full theme, which stays after the call.
-    Drawing into a figure the caller made leaves that figure's style alone.
+    When the caller passes an `ax`, the call draws in the caller's style.
     """
+    signature = inspect.signature(func)
 
     @functools.wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        if _callers_ax(signature, args, kwargs) is not None:
+            return func(*args, **kwargs)
         with plot_style():
             return func(*args, **kwargs)
 
     return wrapper
+
+
+def _callers_ax(
+    signature: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """Return the `ax` a call passes, by name, position or in `**kwargs`."""
+    if "ax" in kwargs:
+        return kwargs["ax"]
+    try:
+        bound = signature.bind_partial(*args, **kwargs).arguments
+    except TypeError:
+        return None
+    return bound.get("ax")
 
 
 def wave_colors(n: int, stops: Sequence[str] = WAVE) -> list[str]:
