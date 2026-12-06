@@ -16,6 +16,9 @@ from . import theme
 
 _logger = logging.getLogger("hssm")
 
+# The observed outline's zorder: beneath the predictive layers (1 and up).
+OBSERVED_ZORDER = 0.5
+
 # Artist properties a line and a fill share: the observed fill takes these from
 # the kwargs meant for the observed outline.
 _SHARED_ARTIST_KWARGS = frozenset(
@@ -176,18 +179,18 @@ def _draw_observed(
     linewidth: Any,
     bottom: float = 0.0,
     alpha: float | None = None,
-    zorder: float | None = None,
+    zorder: float = OBSERVED_ZORDER,
     label: str = "observed",
     **kwargs: Any,
 ) -> None:
     """Draw observed data as the light layer beneath the prediction.
 
     A translucent fill from `bottom` up to the curve, and the curve as its
-    outline. Both sit under the predictive layers (zorder 1 and up) unless
-    `zorder` places them. An explicit `alpha` scales the fill as well as the
-    outline, and the fill takes the artist properties a line and a fill share
-    (such as `visible` and `transform`) from `kwargs`. The fill carries the
-    legend entry.
+    outline. The outline is drawn at `zorder` and the fill just beneath it; at
+    the default both sit under the predictive layers (zorder 1 and up). An
+    explicit `alpha` scales the fill as well as the outline, and the fill takes
+    the artist properties a line and a fill share (such as `visible` and
+    `transform`) from `kwargs`. The fill carries the legend entry.
     """
     # An explicit alpha replaces the color's own, as it does for the outline.
     base_alpha = to_rgba(color)[3] if alpha is None else alpha
@@ -199,7 +202,7 @@ def _draw_observed(
         color=color,
         alpha=fill_alpha,
         linewidth=0,
-        zorder=0 if zorder is None else zorder,
+        zorder=zorder - 0.5,
         label=label,
         **{key: value for key, value in kwargs.items() if key in _SHARED_ARTIST_KWARGS},
     )
@@ -210,7 +213,7 @@ def _draw_observed(
         linestyle=linestyle,
         linewidth=linewidth,
         alpha=alpha,
-        zorder=0.5 if zorder is None else zorder,
+        zorder=zorder,
         label="_nolegend_",
         **kwargs,
     )

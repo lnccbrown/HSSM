@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib._pylab_helpers import Gcf
 from matplotlib.colors import LinearSegmentedColormap, to_hex
-from matplotlib.font_manager import FontProperties
+from matplotlib.font_manager import FontProperties, fontManager
 from matplotlib.text import Text
 
 from . import _design_tokens
@@ -53,6 +53,9 @@ WAVE = _design_tokens.WAVE
 # reads as a line on white (3.2:1, at 1.5 pt or more).
 LINE_WAVE = WAVE[: WAVE.index(OBSERVED) + 1]
 
+# Font family names matplotlib reads from the ``font.<name>`` rc lists.
+_GENERIC_FAMILIES = ("serif", "sans-serif", "cursive", "fantasy", "monospace")
+
 # A copy, so a caller changing it cannot change the vendored module's dict.
 MPL_RC = cast("dict[RcKeyType, Any]", copy.deepcopy(_design_tokens.MPL_RC))
 
@@ -70,14 +73,35 @@ def plot_style() -> Iterator[None]:
     block keep the caller's style. The figures made inside it keep the theme
     when they are drawn later, as a notebook does after the cell.
     """
-    existing = _pyplot_figures()
-    with mpl.rc_context(MPL_RC):
-        try:
-            yield
-        finally:
-            # Also on an error, so a figure made before it keeps the theme.
-            for fig in _pyplot_figures() - existing:
-                pin_style(fig)
+    made: list[Figure] = []
+    token = _MADE.set(made)
+    # Pyplot calls the hooks on each figure it makes, so a figure closed in the
+    # block is pinned too.
+    hooks = list(dict.fromkeys([*mpl.rcParams["figure.hooks"], _RECORD_HOOK]))
+    try:
+        with mpl.rc_context({**MPL_RC, "figure.hooks": hooks}):
+            try:
+                yield
+            finally:
+                # Also on an error, so a figure made before it keeps the theme.
+                for fig in made:
+                    pin_style(fig)
+    finally:
+        _MADE.reset(token)
+
+
+# The figures pyplot made inside the innermost `plot_style` block.
+_MADE: ContextVar[list[Figure] | None] = ContextVar("hssm_style_figures", default=None)
+
+
+def _record_figure(fig: Figure) -> None:
+    """Note a figure made in a `plot_style` block; a ``figure.hooks`` entry."""
+    made = _MADE.get()
+    if made is not None:
+        made.append(fig)
+
+
+_RECORD_HOOK = f"{__name__}:{_record_figure.__name__}"
 
 
 def pin_style(fig: Figure) -> None:
@@ -85,15 +109,37 @@ def pin_style(fig: Figure) -> None:
 
     Matplotlib resolves the font family and creates tick labels when it draws,
     which in a notebook happens after the style context has ended. Call this
-    inside the context, once the figure is drawn into.
+    inside the context, once the figure is drawn into. Texts given a font
+    family of their own keep it.
     """
-    font = FontProperties().get_name()
+    family = list(mpl.rcParams["font.family"])
+    fonts = _installed_fonts(family)
     for axes in fig.axes:
         # Later ticks copy their style from the first one, made here.
         axes.xaxis.get_major_ticks()
         axes.yaxis.get_major_ticks()
     for text in fig.findobj(Text):
-        text.set_fontfamily(font)
+        if text.get_fontfamily() == family:
+            text.set_fontfamily(fonts)
+
+
+def _installed_fonts(family: list[str]) -> list[str]:
+    """Return the installed fonts `family` names, in order.
+
+    The whole list, so a glyph the first font lacks falls back to the next.
+    """
+    names = [
+        font
+        for name in family
+        for font in (
+            mpl.rcParams[cast("RcKeyType", f"font.{name}")]
+            if name in _GENERIC_FAMILIES
+            else [name]
+        )
+    ]
+    installed = {font.name for font in fontManager.ttflist}
+    fonts = [name for name in dict.fromkeys(names) if name in installed]
+    return fonts or [FontProperties().get_name()]
 
 
 @dataclass(frozen=True)

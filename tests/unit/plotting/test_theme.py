@@ -8,7 +8,7 @@ import pytest
 import xarray as xr
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import to_hex
-from matplotlib.font_manager import FontProperties
+from matplotlib.font_manager import fontManager
 from matplotlib.text import Text
 
 import hssm
@@ -23,9 +23,10 @@ def _close_figures():
     plt.close("all")
 
 
-def _themed_font() -> str:
-    with theme.plot_style():
-        return FontProperties().get_name()
+def _themed_fonts() -> tuple[str, ...]:
+    """Return the installed fonts of the theme's family, in its order."""
+    installed = {font.name for font in fontManager.ttflist}
+    return tuple(name for name in theme.MPL_RC["font.sans-serif"] if name in installed)
 
 
 def _labelled_texts(fig) -> list[Text]:
@@ -80,7 +81,7 @@ def _text_colors(ax):
 
 
 def test_a_themed_figure_keeps_the_theme_after_the_call():
-    font = _themed_font()
+    fonts = _themed_fonts()
 
     ax = _plot()
     # A notebook draws the figure after the call returns, outside the style.
@@ -88,10 +89,29 @@ def test_a_themed_figure_keeps_the_theme_after_the_call():
 
     assert to_hex(ax.figure.get_facecolor()) == theme.PAPER
     assert _text_colors(ax) == {theme.INK}
-    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(ax.figure)} == {(font,)}
+    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(ax.figure)} == {fonts}
     tick_labels = ax.get_xticklabels()
     assert tick_labels
     assert {to_hex(label.get_color()) for label in tick_labels} == {theme.INK}
+
+
+def test_pin_style_keeps_a_font_set_on_purpose():
+    with theme.plot_style():
+        fig, ax = plt.subplots()
+        ax.set_title("code", fontfamily="monospace")
+        theme.pin_style(fig)
+
+    assert ax.title.get_fontfamily() == ["monospace"]
+
+
+def test_pin_style_keeps_the_fallback_fonts():
+    fallback = {"font.sans-serif": ["Not A Font", "DejaVu Sans", "DejaVu Serif"]}
+    with mpl.rc_context(fallback):
+        fig, ax = plt.subplots()
+        ax.set_title("title")
+        theme.pin_style(fig)
+
+    assert ax.title.get_fontfamily() == ["DejaVu Sans", "DejaVu Serif"]
 
 
 def test_drawing_into_a_callers_ax_keeps_the_callers_style():
@@ -225,7 +245,7 @@ def ddm():
 
 
 def test_plot_predictive_draws_in_the_theme(ddm):
-    font = _themed_font()
+    fonts = _themed_fonts()
 
     ax = ddm.plot_predictive(
         dt=_prior_predictive(),
@@ -237,12 +257,31 @@ def test_plot_predictive_draws_in_the_theme(ddm):
 
     assert to_hex(ax.figure.get_facecolor()) == theme.PAPER
     assert to_hex(ax.title.get_color()) == theme.INK
-    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(ax.figure)} == {(font,)}
+    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(ax.figure)} == {fonts}
     lines = {line.get_label(): line for line in ax.get_lines()}
     assert to_hex(lines["predicted"].get_color()) == theme.PREDICTED
     (observed,) = [c for c in ax.collections if c.get_label() == "observed"]
     assert to_hex(observed.get_facecolor()[0]) == theme.OBSERVED
     assert observed.get_zorder() < lines["predicted"].get_zorder()
+
+
+def test_observed_data_stays_beneath_the_prediction_at_a_users_zorder(ddm):
+    ax = ddm.plot_predictive(
+        dt=_prior_predictive(),
+        predictive_group="prior_predictive",
+        n_samples=None,
+        bins=4,
+        zorder=5,
+    )
+
+    predicted = next(line for line in ax.get_lines() if line.get_label() == "predicted")
+    observed = [
+        artist
+        for artist in [*ax.get_lines(), *ax.collections]
+        if to_hex(_color(artist)) == theme.OBSERVED
+    ]
+    assert len(observed) == 2
+    assert max(a.get_zorder() for a in observed) < predicted.get_zorder() == 5
 
 
 def test_plot_predictive_into_a_callers_ax_keeps_the_callers_text_color(ddm):
@@ -298,7 +337,7 @@ def test_plot_style_is_public():
 
 
 def test_figures_made_in_a_plot_style_block_keep_the_theme():
-    font = _themed_font()
+    fonts = _themed_fonts()
 
     with theme.plot_style():
         fig, ax = plt.subplots()
@@ -306,12 +345,12 @@ def test_figures_made_in_a_plot_style_block_keep_the_theme():
         ax.plot([0, 1], [0, 1])
     fig.canvas.draw()
 
-    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(fig)} == {(font,)}
+    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(fig)} == {fonts}
     assert {to_hex(label.get_color()) for label in ax.get_xticklabels()} == {theme.INK}
 
 
 def test_a_figure_made_before_an_error_in_the_block_keeps_the_theme():
-    font = _themed_font()
+    fonts = _themed_fonts()
 
     with pytest.raises(RuntimeError), theme.plot_style():
         fig, ax = plt.subplots()
@@ -319,11 +358,11 @@ def test_a_figure_made_before_an_error_in_the_block_keeps_the_theme():
         raise RuntimeError
     fig.canvas.draw()
 
-    assert ax.title.get_fontfamily() == [font]
+    assert ax.title.get_fontfamily() == list(fonts)
 
 
 def test_a_figure_replacing_a_closed_one_in_the_block_keeps_the_theme():
-    font = _themed_font()
+    fonts = _themed_fonts()
     old = plt.figure()
 
     with theme.plot_style():
@@ -334,7 +373,19 @@ def test_a_figure_replacing_a_closed_one_in_the_block_keeps_the_theme():
         ax.set_title("title")
     fig.canvas.draw()
 
-    assert ax.title.get_fontfamily() == [font]
+    assert ax.title.get_fontfamily() == list(fonts)
+
+
+def test_a_figure_closed_in_the_block_keeps_the_theme():
+    fonts = _themed_fonts()
+
+    with theme.plot_style():
+        fig, ax = plt.subplots()
+        ax.set_title("title")
+        plt.close(fig)
+    fig.canvas.draw()
+
+    assert ax.title.get_fontfamily() == list(fonts)
 
 
 def test_plot_style_leaves_figures_made_before_the_block_alone():
@@ -351,7 +402,7 @@ def test_arviz_plots_made_in_a_plot_style_block_keep_the_theme():
     import arviz_plots as azp
     from arviz_base import from_dict
 
-    font = _themed_font()
+    fonts = _themed_fonts()
     rng = np.random.default_rng(0)
     dt = from_dict({"posterior": {"mu": rng.normal(size=(2, 50))}})
 
@@ -361,7 +412,7 @@ def test_arviz_plots_made_in_a_plot_style_block_keep_the_theme():
     fig.canvas.draw()
 
     assert to_hex(fig.get_facecolor()) == theme.PAPER
-    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(fig)} == {(font,)}
+    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(fig)} == {fonts}
 
 
 def test_wave_colors_spread_evenly_from_dark_to_light():
