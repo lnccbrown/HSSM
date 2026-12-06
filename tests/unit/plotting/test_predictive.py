@@ -284,6 +284,19 @@ class TestPredictiveUncertaintyUnit:
         assert fill.get_alpha() == pytest.approx(fill_alpha)
         plt.close("all")
 
+    def test_observed_fill_takes_the_shared_artist_kwargs(self):
+        df = _synthetic_plotting_df()
+        _, ax = plt.subplots()
+        transform = ax.get_xaxis_transform()
+        ax = _plot_predictive_1D(
+            df, ax=ax, uncertainty=None, visible=False, transform=transform
+        )
+        (fill,) = ax.collections
+        outline = ax.get_lines()[-1]
+        assert not fill.get_visible()
+        assert fill.get_transform() == outline.get_transform() == transform
+        plt.close("all")
+
     def test_alpha_and_zorder_kwargs_do_not_collide(self):
         """User alpha/zorder override the internal layer values, not crash."""
         df = _synthetic_plotting_df()

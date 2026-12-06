@@ -15,7 +15,7 @@ from matplotlib.axes import Axes
 from matplotlib.ticker import MaxNLocator, PercentFormatter
 from scipy.stats import gaussian_kde
 
-from .theme import targets_axes, themed
+from .theme import current_axes, targets_axes, themed
 from .utils import (
     DEFAULT_PREDICTIVE_COLORS,
     _band_alphas,
@@ -932,7 +932,7 @@ def plot_predictive(
             if outcome == "response":
                 return polar_ax
         if ax is None:
-            ax = plt.gca()
+            ax = current_axes()
             if ax.name == "polar":
                 _, ax = plt.subplots()
         ax = render(

@@ -29,6 +29,7 @@ from . import _design_tokens
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
+    from matplotlib.axes import Axes
     from matplotlib.figure import Figure
     from matplotlib.typing import RcKeyType
 
@@ -144,7 +145,7 @@ def targets_axes(func: Callable[P, R]) -> Callable[P, R]:
             return func(*args, **kwargs)
         ax = kwargs.get("ax")
         if ax is None and plt.get_fignums():
-            ax = plt.gca()  # what the renderer will draw into
+            ax = current_axes()  # what the renderer will draw into
         figure = getattr(ax, "figure", None)
         if figure is None or _made_after(figure, call.existing):
             return func(*args, **kwargs)
@@ -152,6 +153,22 @@ def targets_axes(func: Callable[P, R]) -> Callable[P, R]:
             return func(*args, **kwargs)
 
     return wrapper
+
+
+def current_axes() -> Axes:
+    """Return `plt.gca()`, making axes in a caller's figure in the caller's style.
+
+    Inside a `themed` call, axes added to a figure that was open before the
+    call take the caller's settings, so a caller's empty figure gets the
+    caller's background as well as the caller's text colors.
+    """
+    call = _CALL.get()
+    if call is None or not plt.get_fignums():
+        return plt.gca()
+    if _made_after(plt.gcf(), call.existing):
+        return plt.gca()
+    with mpl.rc_context(call.callers_rc):
+        return plt.gca()
 
 
 def _pyplot_figures() -> frozenset[Figure]:
