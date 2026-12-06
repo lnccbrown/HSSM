@@ -69,15 +69,14 @@ def plot_style() -> Iterator[None]:
     block keep the caller's style. The figures made inside it keep the theme
     when they are drawn later, as a notebook does after the cell.
     """
-    existing = set(plt.get_fignums())
+    existing = _pyplot_figures()
     with mpl.rc_context(MPL_RC):
         try:
             yield
         finally:
             # Also on an error, so a figure made before it keeps the theme.
-            for number in plt.get_fignums():
-                if number not in existing:
-                    pin_style(Gcf.figs[number].canvas.figure)
+            for fig in _pyplot_figures() - existing:
+                pin_style(fig)
 
 
 def pin_style(fig: Figure) -> None:
@@ -101,7 +100,7 @@ class _ThemedCall:
     """What a themed call needs to give a caller's figure back its style."""
 
     callers_rc: dict[RcKeyType, Any]
-    existing: frozenset[int]
+    existing: frozenset[Figure]
 
 
 _CALL: ContextVar[_ThemedCall | None] = ContextVar("hssm_themed_call", default=None)
@@ -117,7 +116,7 @@ def themed(func: Callable[P, R]) -> Callable[P, R]:
 
     @functools.wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        existing = frozenset(plt.get_fignums())
+        existing = _pyplot_figures()
         callers_rc = {key: mpl.rcParams[key] for key in MPL_RC}
         token = _CALL.set(_ThemedCall(callers_rc, existing))
         try:
@@ -155,10 +154,17 @@ def targets_axes(func: Callable[P, R]) -> Callable[P, R]:
     return wrapper
 
 
-def _made_after(fig: Figure, existing: frozenset[int]) -> bool:
-    """Whether pyplot made `fig` after it held the figures numbered `existing`."""
-    number = getattr(fig, "number", None)  # set by pyplot only
-    return number is not None and number not in existing
+def _pyplot_figures() -> frozenset[Figure]:
+    """Return the figures pyplot holds open."""
+    return frozenset(manager.canvas.figure for manager in Gcf.get_all_fig_managers())
+
+
+def _made_after(fig: Figure, existing: frozenset[Figure]) -> bool:
+    """Whether `fig` is a pyplot figure opened since pyplot held `existing`.
+
+    Figures, not their numbers: a figure made under a closed one's number is new.
+    """
+    return fig not in existing and fig in _pyplot_figures()
 
 
 def wave_colors(n: int, stops: Sequence[str] = WAVE) -> list[str]:
