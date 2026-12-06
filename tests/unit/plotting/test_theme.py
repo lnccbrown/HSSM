@@ -122,6 +122,26 @@ def test_a_new_figure_is_themed_even_with_a_figure_open():
     assert _text_colors(ax) == {theme.INK}
 
 
+@theme.themed
+def _replace_open_figure_and_plot():
+    """Close the open figure and make a new one under its number."""
+    old = plt.gcf()
+    number = old.number
+    plt.close(old)
+    plt.figure(number)
+    return _render()
+
+
+def test_a_new_figure_reusing_a_closed_ones_number_is_themed():
+    with mpl.rc_context(CALLER_STYLE):
+        plt.subplots()
+        ax = _replace_open_figure_and_plot()
+
+    assert to_hex(ax.figure.get_facecolor()) == theme.PAPER
+    assert _text_colors(ax) == {theme.INK}
+    assert ax.title.get_fontfamily() != ["sans-serif"]
+
+
 def test_with_no_figure_open_the_call_is_themed():
     with mpl.rc_context(CALLER_STYLE):
         ax = _plot()

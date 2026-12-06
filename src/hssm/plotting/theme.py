@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+from matplotlib._pylab_helpers import Gcf
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
 from matplotlib.text import Text
@@ -88,7 +89,7 @@ class _ThemedCall:
     """What a themed call needs to give a caller's figure back its style."""
 
     callers_rc: dict[RcKeyType, Any]
-    existing: frozenset[int]
+    existing: frozenset[Figure]
 
 
 _CALL: ContextVar[_ThemedCall | None] = ContextVar("hssm_themed_call", default=None)
@@ -104,9 +105,9 @@ def themed(func: Callable[P, R]) -> Callable[P, R]:
 
     @functools.wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        existing = set(plt.get_fignums())
+        existing = _pyplot_figures()
         callers_rc = {key: mpl.rcParams[key] for key in MPL_RC}
-        token = _CALL.set(_ThemedCall(callers_rc, frozenset(existing)))
+        token = _CALL.set(_ThemedCall(callers_rc, existing))
         try:
             with plot_style():
                 result = func(*args, **kwargs)
@@ -142,7 +143,7 @@ def targets_axes(func: Callable[P, R]) -> Callable[P, R]:
         if ax is None and plt.get_fignums():
             ax = plt.gca()  # what the renderer will draw into
         figure = getattr(ax, "figure", None)
-        if figure is None or _made_after(figure, set(call.existing)):
+        if figure is None or _made_after(figure, call.existing):
             return func(*args, **kwargs)
         with mpl.rc_context(call.callers_rc):
             return func(*args, **kwargs)
@@ -150,7 +151,14 @@ def targets_axes(func: Callable[P, R]) -> Callable[P, R]:
     return wrapper
 
 
-def _made_after(fig: Figure, existing: set[int]) -> bool:
-    """Whether pyplot made `fig` after it held the figures numbered `existing`."""
-    number = getattr(fig, "number", None)  # set by pyplot only
-    return number is not None and number not in existing
+def _pyplot_figures() -> frozenset[Figure]:
+    """Return the figures pyplot holds open."""
+    return frozenset(manager.canvas.figure for manager in Gcf.get_all_fig_managers())
+
+
+def _made_after(fig: Figure, existing: frozenset[Figure]) -> bool:
+    """Whether `fig` is a pyplot figure opened since pyplot held `existing`.
+
+    Figures, not their numbers: a figure made under a closed one's number is new.
+    """
+    return fig not in existing and fig in _pyplot_figures()
