@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import copy
 import functools
+import inspect
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
@@ -24,6 +25,8 @@ from . import _design_tokens
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    from matplotlib.typing import RcKeyType
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -41,7 +44,7 @@ LINE_WIDTH = _design_tokens.PLOT_LINE_WIDTH
 OBSERVED_FILL_ALPHA = 0.3
 
 # A copy, so a caller changing it cannot change the vendored module's dict.
-MPL_RC: dict[str, Any] = copy.deepcopy(_design_tokens.MPL_RC)
+MPL_RC = cast("dict[RcKeyType, Any]", copy.deepcopy(_design_tokens.MPL_RC))
 
 
 @contextmanager
@@ -83,11 +86,14 @@ def themed(func: Callable[P, R]) -> Callable[P, R]:
     """Draw `func`'s figures in the HSSM theme.
 
     Figures the call creates get the full theme, which stays after the call.
-    Drawing into a figure the caller made leaves that figure's style alone.
+    When the caller passes an `ax`, the call draws in the caller's style.
     """
+    signature = inspect.signature(func)
 
     @functools.wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        if _callers_ax(signature, args, kwargs) is not None:
+            return func(*args, **kwargs)
         existing = set(plt.get_fignums())
         with plot_style():
             result = func(*args, **kwargs)
@@ -99,6 +105,19 @@ def themed(func: Callable[P, R]) -> Callable[P, R]:
         return result
 
     return wrapper
+
+
+def _callers_ax(
+    signature: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """Return the `ax` a call passes, by name, position or in `**kwargs`."""
+    if "ax" in kwargs:
+        return kwargs["ax"]
+    try:
+        bound = signature.bind_partial(*args, **kwargs).arguments
+    except TypeError:
+        return None
+    return bound.get("ax")
 
 
 def _made_after(fig: Figure, existing: set[int]) -> bool:

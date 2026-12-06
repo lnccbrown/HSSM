@@ -77,17 +77,36 @@ def test_a_themed_figure_keeps_the_theme_after_the_call():
     assert {to_hex(label.get_color()) for label in tick_labels} == {theme.INK}
 
 
-def test_themed_leaves_a_figure_the_caller_made_alone():
-    fig, ax = plt.subplots()
+CALLER_STYLE = {"text.color": "#ffffff", "axes.titlecolor": "#ffffff"}
 
-    @theme.themed
-    def draw(ax):
-        ax.set_xlabel("x")
-        return ax
 
-    draw(ax)
+@theme.themed
+def _draw_into(ax=None, **kwargs):
+    ax = ax if ax is not None else kwargs["axes"]
+    ax.set_title("title")
+    ax.plot([0, 1], [0, 1], label="line")
+    ax.legend()
+    return ax
 
-    assert ax.xaxis.label.get_fontfamily() == ["sans-serif"]
+
+@pytest.mark.parametrize("how", ["positional", "keyword", "kwargs"])
+def test_themed_draws_into_a_callers_ax_in_the_callers_style(how):
+    with mpl.rc_context(CALLER_STYLE):
+        fig, ax = plt.subplots()
+        if how == "positional":
+            _draw_into(ax)
+        elif how == "keyword":
+            _draw_into(ax=ax)
+        else:
+            _draw_into(axes=ax)
+
+    texts = [ax.title, *ax.get_legend().get_texts()]
+    if how == "kwargs":
+        # An axes the decorator cannot see as `ax` is drawn in the theme.
+        assert {to_hex(t.get_color()) for t in texts} == {theme.INK}
+    else:
+        assert {to_hex(t.get_color()) for t in texts} == {"#ffffff"}
+        assert ax.title.get_fontfamily() == ["sans-serif"]
 
 
 def test_themed_leaves_the_global_style_alone():
@@ -135,6 +154,23 @@ def test_plot_predictive_draws_in_the_theme(ddm):
     (observed,) = [c for c in ax.collections if c.get_label() == "observed"]
     assert to_hex(observed.get_facecolor()[0]) == theme.OBSERVED
     assert observed.get_zorder() < lines["predicted"].get_zorder()
+
+
+def test_plot_predictive_into_a_callers_ax_keeps_the_callers_text_color(ddm):
+    with mpl.rc_context(CALLER_STYLE):
+        fig, ax = plt.subplots()
+        ddm.plot_predictive(
+            dt=_prior_predictive(),
+            predictive_group="prior_predictive",
+            n_samples=None,
+            bins=4,
+            ax=ax,
+        )
+
+    legend = ax.get_legend()
+    assert legend is not None
+    texts = [ax.title, *legend.get_texts()]
+    assert {to_hex(t.get_color()) for t in texts} == {"#ffffff"}
 
 
 def test_observed_data_is_a_fill_beneath_every_predictive_layer(ddm):
