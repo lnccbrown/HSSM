@@ -53,7 +53,7 @@ def test_plot_style_applies_the_theme_only_inside_the_block():
     assert mpl.rcParams == before
 
 
-@theme.themed
+@theme.themed()
 def _draw_new_figure():
     fig, ax = plt.subplots()
     ax.set_title("title")
@@ -80,7 +80,7 @@ def test_a_themed_figure_keeps_the_theme_after_the_call():
 CALLER_STYLE = {"text.color": "#ffffff", "axes.titlecolor": "#ffffff"}
 
 
-@theme.themed
+@theme.themed()
 def _draw_into(ax=None, **kwargs):
     ax = ax if ax is not None else kwargs["axes"]
     ax.set_title("title")
@@ -115,6 +115,58 @@ def test_themed_leaves_the_global_style_alone():
     _draw_new_figure()
 
     assert mpl.rcParams == before
+
+
+@theme.themed("col")
+def _draw_current(col=None):
+    ax = plt.gca() if col is None else plt.subplots()[1]
+    ax.set_title("title")
+    ax.plot([0, 1], [0, 1], label="line")
+    ax.legend()
+    return ax
+
+
+def _text_colors(ax):
+    return {to_hex(t.get_color()) for t in [ax.title, *ax.get_legend().get_texts()]}
+
+
+def test_an_unfaceted_call_into_the_current_figure_keeps_the_callers_style():
+    with mpl.rc_context(CALLER_STYLE):
+        fig, _ = plt.subplots()
+        ax = _draw_current()
+
+    assert ax.figure is fig
+    assert _text_colors(ax) == {"#ffffff"}
+
+
+def test_a_faceted_call_with_a_figure_open_is_themed():
+    with mpl.rc_context(CALLER_STYLE):
+        fig, _ = plt.subplots()
+        ax = _draw_current(col="c")
+
+    assert ax.figure is not fig
+    assert _text_colors(ax) == {theme.INK}
+
+
+def test_an_unfaceted_call_with_no_figure_open_is_themed():
+    with mpl.rc_context(CALLER_STYLE):
+        ax = _draw_current()
+
+    assert _text_colors(ax) == {theme.INK}
+
+
+def test_plot_predictive_into_the_current_figure_keeps_the_callers_style(ddm):
+    with mpl.rc_context(CALLER_STYLE):
+        fig, _ = plt.subplots()
+        ax = ddm.plot_predictive(
+            dt=_prior_predictive(),
+            predictive_group="prior_predictive",
+            n_samples=None,
+            bins=4,
+        )
+
+    assert ax.figure is fig
+    assert _text_colors(ax) == {"#ffffff"}
 
 
 def _prior_predictive() -> xr.DataTree:

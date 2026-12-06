@@ -489,7 +489,7 @@ def _make_dt_mean_prior(dt: xr.DataTree) -> xr.DataTree:
     return _make_dt_mean_group(dt, "prior")
 
 
-@themed
+@themed("row", "col", "groups")
 def plot_model_cartoon(
     model,
     dt: xr.DataTree | None = None,
@@ -741,7 +741,8 @@ def plot_model_cartoon(
     Notes
     -----
     Figures this function creates use the HSSM theme (IBM Plex Sans, ink text
-    on white). Drawing into an `ax` you created keeps that figure's style.
+    on white). Drawing into a figure you made keeps that figure's style: an
+    `ax` you pass, or, for an unfaceted plot without `ax`, the open figure.
     """
     if model.n_choices is None:
         raise ValueError("Model cartoons require categorical responses.")

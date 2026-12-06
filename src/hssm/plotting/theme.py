@@ -82,42 +82,60 @@ def _figures(result: object) -> list[Figure]:
     return [figure] if isinstance(figure, Figure) else []
 
 
-def themed(func: Callable[P, R]) -> Callable[P, R]:
-    """Draw `func`'s figures in the HSSM theme.
+def themed(*facets: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """Draw the decorated function's figures in the HSSM theme.
 
     Figures the call creates get the full theme, which stays after the call.
-    When the caller passes an `ax`, the call draws in the caller's style.
+    It draws in the caller's style instead when it draws into the caller's
+    figure: when it is passed an `ax`, or when none of the arguments named in
+    `facets` is set and a pyplot figure is open, as the function then draws
+    into `plt.gca()`.
     """
-    signature = inspect.signature(func)
 
-    @functools.wraps(func)
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        if _callers_ax(signature, args, kwargs) is not None:
-            return func(*args, **kwargs)
-        existing = set(plt.get_fignums())
-        with plot_style():
-            result = func(*args, **kwargs)
-            new = {
-                id(fig): fig for fig in _figures(result) if _made_after(fig, existing)
-            }
-            for fig in new.values():
-                pin_style(fig)
-        return result
+    def decorate(func: Callable[P, R]) -> Callable[P, R]:
+        signature = inspect.signature(func)
 
-    return wrapper
+        @functools.wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            if _draws_into_callers_figure(signature, args, kwargs, facets):
+                return func(*args, **kwargs)
+            return _themed_call(func, *args, **kwargs)
+
+        return wrapper
+
+    return decorate
 
 
-def _callers_ax(
-    signature: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> Any:
-    """Return the `ax` a call passes, by name, position or in `**kwargs`."""
-    if "ax" in kwargs:
-        return kwargs["ax"]
+def _themed_call(func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+    """Call `func` in the theme and pin the figures it makes."""
+    existing = set(plt.get_fignums())
+    with plot_style():
+        result = func(*args, **kwargs)
+        new = {id(fig): fig for fig in _figures(result) if _made_after(fig, existing)}
+        for fig in new.values():
+            pin_style(fig)
+    return result
+
+
+def _draws_into_callers_figure(
+    signature: inspect.Signature,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    facets: tuple[str, ...],
+) -> bool:
+    """Whether a call draws into a figure the caller made (see `themed`)."""
+    bound: dict[str, Any]
     try:
-        bound = signature.bind_partial(*args, **kwargs).arguments
+        bound = dict(signature.bind_partial(*args, **kwargs).arguments)
     except TypeError:
-        return None
-    return bound.get("ax")
+        bound = dict(kwargs)
+    for name, parameter in signature.parameters.items():
+        if parameter.kind is inspect.Parameter.VAR_KEYWORD:
+            bound = {**bound.pop(name, {}), **bound}
+    if bound.get("ax") is not None:
+        return True
+    unfaceted = bool(facets) and all(bound.get(name) is None for name in facets)
+    return unfaceted and bool(plt.get_fignums())
 
 
 def _made_after(fig: Figure, existing: set[int]) -> bool:
