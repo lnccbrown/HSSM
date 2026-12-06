@@ -191,8 +191,15 @@ def _plot_quantile_probability_1D(
     ax = kwargs.pop("ax", None) or plt.gca()
 
     # Quantiles are ordered, so they take ordered colors, dark to light along the
-    # wave. A `palette` in the kwargs or the dicts below replaces it.
-    levels = sorted(plot_data[hue].unique())
+    # wave. A `palette` in the kwargs or the dicts below replaces it. Levels a
+    # `hue_order` names come first: a facet may lack some, and seaborn needs a
+    # color for each.
+    hue_orders = (
+        layer.get("hue_order")
+        for layer in (kwargs, data_kwargs or {}, predictive_samples_kwargs or {})
+    )
+    named = [level for order in hue_orders if order is not None for level in order]
+    levels = list(dict.fromkeys([*named, *sorted(plot_data[hue].unique())]))
     palette = dict(zip(levels, wave_colors(len(levels), LINE_WAVE)))
 
     # Seaborn outlines markers in white, which cuts the line around each marker and

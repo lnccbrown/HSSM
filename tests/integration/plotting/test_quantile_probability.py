@@ -158,6 +158,24 @@ def test__plot_quantile_probability_1D_palette_overrides_the_wave():
     plt.close(fig)
 
 
+@pytest.mark.parametrize("where", ["kwargs", "data_kwargs"])
+def test__plot_quantile_probability_1D_palette_covers_hue_order_levels_absent_here(
+    where,
+):
+    """A facet without some `hue_order` level still gets a color for it."""
+    df = _qp_df_with_wide_predictions()
+    facet = df[df["stim"] == df["stim"].iloc[0]]
+    hue_order = sorted(df["stim"].unique())
+    order = {"hue_order": hue_order}
+    kwargs = order if where == "kwargs" else {"data_kwargs": order}
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(facet, cond="stim", hue="stim", ax=ax, **kwargs)
+
+    assert ax.lines
+    plt.close(fig)
+
+
 def test_plot_quantile_probability_draws_in_the_theme():
     rng = np.random.default_rng(0)
     df = pd.DataFrame(
