@@ -53,106 +53,95 @@ def test_plot_style_applies_the_theme_only_inside_the_block():
     assert mpl.rcParams == before
 
 
-@theme.themed()
-def _draw_new_figure():
-    fig, ax = plt.subplots()
-    ax.set_title("title")
-    ax.set_xlabel("x")
-    ax.plot([0, 1], [0, 1])
-    return ax
-
-
-def test_a_themed_figure_keeps_the_theme_after_the_call():
-    font = _themed_font()
-
-    ax = _draw_new_figure()
-    # A notebook draws the figure after the call returns, outside the style.
-    ax.figure.canvas.draw()
-
-    assert to_hex(ax.figure.get_facecolor()) == theme.PAPER
-    assert to_hex(ax.title.get_color()) == theme.INK
-    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(ax.figure)} == {(font,)}
-    tick_labels = ax.get_xticklabels()
-    assert tick_labels
-    assert {to_hex(label.get_color()) for label in tick_labels} == {theme.INK}
-
-
 CALLER_STYLE = {"text.color": "#ffffff", "axes.titlecolor": "#ffffff"}
 
 
-@theme.themed()
-def _draw_into(ax=None, **kwargs):
-    ax = ax if ax is not None else kwargs["axes"]
+@theme.targets_axes
+def _render(ax=None):
+    """Draw like HSSM's renderers: into `ax`, else pyplot's current axes."""
+    ax = ax if ax is not None else plt.gca()
     ax.set_title("title")
+    ax.set_xlabel("x")
     ax.plot([0, 1], [0, 1], label="line")
     ax.legend()
     return ax
 
 
-@pytest.mark.parametrize("how", ["positional", "keyword", "kwargs"])
-def test_themed_draws_into_a_callers_ax_in_the_callers_style(how):
-    with mpl.rc_context(CALLER_STYLE):
-        fig, ax = plt.subplots()
-        if how == "positional":
-            _draw_into(ax)
-        elif how == "keyword":
-            _draw_into(ax=ax)
-        else:
-            _draw_into(axes=ax)
-
-    texts = [ax.title, *ax.get_legend().get_texts()]
-    if how == "kwargs":
-        # An axes the decorator cannot see as `ax` is drawn in the theme.
-        assert {to_hex(t.get_color()) for t in texts} == {theme.INK}
-    else:
-        assert {to_hex(t.get_color()) for t in texts} == {"#ffffff"}
-        assert ax.title.get_fontfamily() == ["sans-serif"]
-
-
-def test_themed_leaves_the_global_style_alone():
-    before = mpl.rcParams.copy()
-
-    _draw_new_figure()
-
-    assert mpl.rcParams == before
-
-
-@theme.themed("col")
-def _draw_current(col=None):
-    ax = plt.gca() if col is None else plt.subplots()[1]
-    ax.set_title("title")
-    ax.plot([0, 1], [0, 1], label="line")
-    ax.legend()
-    return ax
+@theme.themed
+def _plot(ax=None, new_figure=False):
+    """Draw like HSSM's plot functions: maybe make a figure, then render."""
+    if new_figure:
+        plt.figure()
+    return _render(ax=ax)
 
 
 def _text_colors(ax):
     return {to_hex(t.get_color()) for t in [ax.title, *ax.get_legend().get_texts()]}
 
 
-def test_an_unfaceted_call_into_the_current_figure_keeps_the_callers_style():
+def test_a_themed_figure_keeps_the_theme_after_the_call():
+    font = _themed_font()
+
+    ax = _plot()
+    # A notebook draws the figure after the call returns, outside the style.
+    ax.figure.canvas.draw()
+
+    assert to_hex(ax.figure.get_facecolor()) == theme.PAPER
+    assert _text_colors(ax) == {theme.INK}
+    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(ax.figure)} == {(font,)}
+    tick_labels = ax.get_xticklabels()
+    assert tick_labels
+    assert {to_hex(label.get_color()) for label in tick_labels} == {theme.INK}
+
+
+def test_drawing_into_a_callers_ax_keeps_the_callers_style():
+    with mpl.rc_context(CALLER_STYLE):
+        fig, ax = plt.subplots()
+        _plot(ax=ax)
+
+    assert _text_colors(ax) == {"#ffffff"}
+    assert ax.title.get_fontfamily() == ["sans-serif"]
+
+
+def test_drawing_into_the_open_figure_keeps_the_callers_style():
     with mpl.rc_context(CALLER_STYLE):
         fig, _ = plt.subplots()
-        ax = _draw_current()
+        ax = _plot()
 
     assert ax.figure is fig
     assert _text_colors(ax) == {"#ffffff"}
 
 
-def test_a_faceted_call_with_a_figure_open_is_themed():
+def test_a_new_figure_is_themed_even_with_a_figure_open():
     with mpl.rc_context(CALLER_STYLE):
         fig, _ = plt.subplots()
-        ax = _draw_current(col="c")
+        ax = _plot(new_figure=True)
 
     assert ax.figure is not fig
+    assert to_hex(ax.figure.get_facecolor()) == theme.PAPER
     assert _text_colors(ax) == {theme.INK}
 
 
-def test_an_unfaceted_call_with_no_figure_open_is_themed():
+def test_with_no_figure_open_the_call_is_themed():
     with mpl.rc_context(CALLER_STYLE):
-        ax = _draw_current()
+        ax = _plot()
 
     assert _text_colors(ax) == {theme.INK}
+
+
+def test_a_renderer_called_outside_a_themed_call_is_unchanged():
+    with mpl.rc_context(CALLER_STYLE):
+        ax = _render()
+
+    assert _text_colors(ax) == {"#ffffff"}
+
+
+def test_themed_leaves_the_global_style_alone():
+    before = mpl.rcParams.copy()
+
+    _plot()
+
+    assert mpl.rcParams == before
 
 
 def test_plot_predictive_into_the_current_figure_keeps_the_callers_style(ddm):

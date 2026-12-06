@@ -15,7 +15,7 @@ from matplotlib.axes import Axes
 from matplotlib.ticker import MaxNLocator, PercentFormatter
 from scipy.stats import gaussian_kde
 
-from .theme import themed
+from .theme import targets_axes, themed
 from .utils import (
     DEFAULT_PREDICTIVE_COLORS,
     _band_alphas,
@@ -118,6 +118,7 @@ def _process_colors(
     return list(colors)
 
 
+@targets_axes
 def _plot_predictive_1D(
     data: pd.DataFrame,
     plot_data: bool = True,
@@ -531,7 +532,7 @@ def _process_lines(
         )
 
 
-@themed("row", "col", "groups")
+@themed
 def plot_predictive(
     model,
     dt: xr.DataTree | None = None,
@@ -750,8 +751,8 @@ def plot_predictive(
     Notes
     -----
     Figures this function creates use the HSSM theme (IBM Plex Sans, ink text
-    on white). Drawing into a figure you made keeps that figure's style: an
-    `ax` you pass, or, for an unfaceted plot without `ax`, the open figure.
+    on white). Drawing into a figure that was already open, an `ax` you pass
+    or pyplot's current figure, keeps that figure's style.
     """
     if kind not in ("hist", "kde"):
         raise ValueError(

@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import copy
 import functools
-import inspect
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 import matplotlib as mpl
@@ -82,60 +83,71 @@ def _figures(result: object) -> list[Figure]:
     return [figure] if isinstance(figure, Figure) else []
 
 
-def themed(*facets: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
-    """Draw the decorated function's figures in the HSSM theme.
+@dataclass(frozen=True)
+class _ThemedCall:
+    """What a themed call needs to give a caller's figure back its style."""
+
+    callers_rc: dict[RcKeyType, Any]
+    existing: frozenset[int]
+
+
+_CALL: ContextVar[_ThemedCall | None] = ContextVar("hssm_themed_call", default=None)
+
+
+def themed(func: Callable[P, R]) -> Callable[P, R]:
+    """Draw the decorated plot function's figures in the HSSM theme.
 
     Figures the call creates get the full theme, which stays after the call.
-    It draws in the caller's style instead when it draws into the caller's
-    figure: when it is passed an `ax`, or when none of the arguments named in
-    `facets` is set and a pyplot figure is open, as the function then draws
-    into `plt.gca()`.
+    Its renderers, decorated with `targets_axes`, draw in the caller's style
+    when they draw into a figure that was open before the call.
     """
 
-    def decorate(func: Callable[P, R]) -> Callable[P, R]:
-        signature = inspect.signature(func)
+    @functools.wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        existing = set(plt.get_fignums())
+        callers_rc = {key: mpl.rcParams[key] for key in MPL_RC}
+        token = _CALL.set(_ThemedCall(callers_rc, frozenset(existing)))
+        try:
+            with plot_style():
+                result = func(*args, **kwargs)
+                new = {
+                    id(fig): fig
+                    for fig in _figures(result)
+                    if _made_after(fig, existing)
+                }
+                for fig in new.values():
+                    pin_style(fig)
+        finally:
+            _CALL.reset(token)
+        return result
 
-        @functools.wraps(func)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            if _draws_into_callers_figure(signature, args, kwargs, facets):
-                return func(*args, **kwargs)
-            return _themed_call(func, *args, **kwargs)
-
-        return wrapper
-
-    return decorate
-
-
-def _themed_call(func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
-    """Call `func` in the theme and pin the figures it makes."""
-    existing = set(plt.get_fignums())
-    with plot_style():
-        result = func(*args, **kwargs)
-        new = {id(fig): fig for fig in _figures(result) if _made_after(fig, existing)}
-        for fig in new.values():
-            pin_style(fig)
-    return result
+    return wrapper
 
 
-def _draws_into_callers_figure(
-    signature: inspect.Signature,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-    facets: tuple[str, ...],
-) -> bool:
-    """Whether a call draws into a figure the caller made (see `themed`)."""
-    bound: dict[str, Any]
-    try:
-        bound = dict(signature.bind_partial(*args, **kwargs).arguments)
-    except TypeError:
-        bound = dict(kwargs)
-    for name, parameter in signature.parameters.items():
-        if parameter.kind is inspect.Parameter.VAR_KEYWORD:
-            bound = {**bound.pop(name, {}), **bound}
-    if bound.get("ax") is not None:
-        return True
-    unfaceted = bool(facets) and all(bound.get(name) is None for name in facets)
-    return unfaceted and bool(plt.get_fignums())
+def targets_axes(func: Callable[P, R]) -> Callable[P, R]:
+    """Draw into a caller's figure in the caller's style.
+
+    For renderers that draw into their `ax` argument, else into `plt.gca()`.
+    Inside a `themed` call, when those axes belong to a figure that was open
+    before the call, the renderer draws with the caller's settings for every
+    key the theme sets. Outside a themed call it changes nothing.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        call = _CALL.get()
+        if call is None:
+            return func(*args, **kwargs)
+        ax = kwargs.get("ax")
+        if ax is None and plt.get_fignums():
+            ax = plt.gca()  # what the renderer will draw into
+        figure = getattr(ax, "figure", None)
+        if figure is None or _made_after(figure, set(call.existing)):
+            return func(*args, **kwargs)
+        with mpl.rc_context(call.callers_rc):
+            return func(*args, **kwargs)
+
+    return wrapper
 
 
 def _made_after(fig: Figure, existing: set[int]) -> bool:
