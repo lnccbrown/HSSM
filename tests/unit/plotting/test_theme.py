@@ -166,3 +166,60 @@ def _color(artist):
     if isinstance(artist, PolyCollection):
         return artist.get_facecolor()[0]
     return artist.get_color()
+
+
+def test_plot_style_is_public():
+    assert hssm.plotting.plot_style is theme.plot_style
+
+
+def test_figures_made_in_a_plot_style_block_keep_the_theme():
+    font = _themed_font()
+
+    with theme.plot_style():
+        fig, ax = plt.subplots()
+        ax.set_title("title")
+        ax.plot([0, 1], [0, 1])
+    fig.canvas.draw()
+
+    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(fig)} == {(font,)}
+    assert {to_hex(label.get_color()) for label in ax.get_xticklabels()} == {theme.INK}
+
+
+def test_plot_style_leaves_figures_made_before_the_block_alone():
+    fig, ax = plt.subplots()
+    ax.set_xlabel("x")
+
+    with theme.plot_style():
+        pass
+
+    assert ax.xaxis.label.get_fontfamily() == ["sans-serif"]
+
+
+def test_arviz_plots_made_in_a_plot_style_block_keep_the_theme():
+    import arviz_plots as azp
+    from arviz_base import from_dict
+
+    font = _themed_font()
+    rng = np.random.default_rng(0)
+    dt = from_dict({"posterior": {"mu": rng.normal(size=(2, 50))}})
+
+    with hssm.plotting.plot_style():
+        azp.plot_dist(dt)
+    fig = plt.gcf()
+    fig.canvas.draw()
+
+    assert to_hex(fig.get_facecolor()) == theme.PAPER
+    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(fig)} == {(font,)}
+
+
+def test_wave_colors_spread_evenly_from_dark_to_light():
+    assert theme.wave_colors(1) == [theme.WAVE[0]]
+    assert theme.wave_colors(2) == [theme.WAVE[0], theme.WAVE[-1]]
+    colors = theme.wave_colors(5, theme.LINE_WAVE)
+    assert len(colors) == len(set(colors)) == 5
+    assert (colors[0], colors[-1]) == (theme.LINE_WAVE[0], theme.OBSERVED)
+
+
+def test_line_wave_stops_at_the_lightest_stop_that_reads_as_a_line():
+    assert theme.LINE_WAVE[-1] == theme.OBSERVED
+    assert tuple(theme.LINE_WAVE) == theme.WAVE[: len(theme.LINE_WAVE)]

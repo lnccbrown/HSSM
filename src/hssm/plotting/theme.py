@@ -16,14 +16,18 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
-from matplotlib.figure import Figure
+import numpy as np
+from matplotlib._pylab_helpers import Gcf
+from matplotlib.colors import LinearSegmentedColormap, to_hex
 from matplotlib.font_manager import FontProperties
 from matplotlib.text import Text
 
 from . import _design_tokens
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Sequence
+
+    from matplotlib.figure import Figure
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -40,19 +44,34 @@ LINE_WIDTH = _design_tokens.PLOT_LINE_WIDTH
 # Opacity of the observed-data fill, the light layer under the prediction.
 OBSERVED_FILL_ALPHA = 0.3
 
+WAVE = _design_tokens.WAVE
+# The wave from its darkest stop to plot-observed, the lightest that still
+# reads as a line on white (3.2:1, at 1.5 pt or more).
+LINE_WAVE = WAVE[: WAVE.index(OBSERVED) + 1]
+
 # A copy, so a caller changing it cannot change the vendored module's dict.
 MPL_RC: dict[str, Any] = copy.deepcopy(_design_tokens.MPL_RC)
 
 
 @contextmanager
 def plot_style() -> Iterator[None]:
-    """Apply the HSSM theme to the figures created inside the block.
+    """Draw the figures created inside the block in the HSSM theme.
 
-    A style context, not a global change: figures made after the block keep
-    the caller's style.
+    Use it around plots HSSM does not theme itself, such as ArviZ's::
+
+        with hssm.plotting.plot_style():
+            azp.plot_trace_dist(idata)
+
+    A style context, not a global change: figures made before or after the
+    block keep the caller's style. The figures made inside it keep the theme
+    when they are drawn later, as a notebook does after the cell.
     """
+    existing = set(plt.get_fignums())
     with mpl.rc_context(MPL_RC):
         yield
+        for number in plt.get_fignums():
+            if number not in existing:
+                pin_style(Gcf.figs[number].canvas.figure)
 
 
 def pin_style(fig: Figure) -> None:
@@ -71,14 +90,6 @@ def pin_style(fig: Figure) -> None:
         text.set_fontfamily(font)
 
 
-def _figures(result: object) -> list[Figure]:
-    """Return the figures behind a plotting function's return value."""
-    if isinstance(result, (list, tuple)):
-        return [fig for item in result for fig in _figures(item)]
-    figure = getattr(result, "figure", None)  # an Axes or a seaborn grid
-    return [figure] if isinstance(figure, Figure) else []
-
-
 def themed(func: Callable[P, R]) -> Callable[P, R]:
     """Draw `func`'s figures in the HSSM theme.
 
@@ -88,20 +99,18 @@ def themed(func: Callable[P, R]) -> Callable[P, R]:
 
     @functools.wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        existing = set(plt.get_fignums())
         with plot_style():
-            result = func(*args, **kwargs)
-            new = {
-                id(fig): fig for fig in _figures(result) if _made_after(fig, existing)
-            }
-            for fig in new.values():
-                pin_style(fig)
-        return result
+            return func(*args, **kwargs)
 
     return wrapper
 
 
-def _made_after(fig: Figure, existing: set[int]) -> bool:
-    """Whether pyplot made `fig` after it held the figures numbered `existing`."""
-    number = getattr(fig, "number", None)  # set by pyplot only
-    return number is not None and number not in existing
+def wave_colors(n: int, stops: Sequence[str] = WAVE) -> list[str]:
+    """Return `n` colours spread evenly along `stops`, dark to light.
+
+    For ordered categories, such as quantiles. Pass `LINE_WAVE` for lines.
+    """
+    if n == 1:
+        return [stops[0]]
+    cmap = LinearSegmentedColormap.from_list("hssm-wave", list(stops))
+    return [to_hex(cmap(x)) for x in np.linspace(0, 1, n)]
