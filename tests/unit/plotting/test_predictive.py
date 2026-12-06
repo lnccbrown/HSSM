@@ -271,6 +271,19 @@ class TestPredictiveUncertaintyUnit:
         assert fill.get_alpha() == pytest.approx(fill_alpha)
         plt.close("all")
 
+    @pytest.mark.parametrize("color_alpha, fill_alpha", [(0.0, 0.0), (0.5, 0.15)])
+    def test_observed_fill_keeps_the_alpha_of_an_rgba_color(
+        self, color_alpha, fill_alpha
+    ):
+        df = _synthetic_plotting_df()
+        _, ax = plt.subplots()
+        ax = _plot_predictive_1D(
+            df, ax=ax, uncertainty=None, colors=["black", (0.1, 0.2, 0.3, color_alpha)]
+        )
+        (fill,) = ax.collections
+        assert fill.get_alpha() == pytest.approx(fill_alpha)
+        plt.close("all")
+
     def test_alpha_and_zorder_kwargs_do_not_collide(self):
         """User alpha/zorder override the internal layer values, not crash."""
         df = _synthetic_plotting_df()

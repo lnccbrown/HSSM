@@ -475,7 +475,7 @@ def _plot_quantile_probability_2D(
     return g
 
 
-@themed
+@themed("row", "col", "groups")
 def plot_quantile_probability(
     model,
     cond: str,

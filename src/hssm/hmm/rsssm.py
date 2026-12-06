@@ -1375,7 +1375,7 @@ class RSSSM(HSSMBase):
         idata = cast("DataTree", idata if idata is not None else self.traces)
         return _compute_ll(self, idata)
 
-    @theme.themed
+    @theme.themed()
     def plot_regime_recovery(
         self,
         regimes_idata: DataTree | None = None,

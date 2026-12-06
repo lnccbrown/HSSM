@@ -8,6 +8,7 @@ import matplotlib as mpl
 import numpy as np
 import pandas as pd
 import xarray as xr
+from matplotlib.colors import to_rgba
 from seaborn import FacetGrid
 
 from ..utils import _random_sample
@@ -164,7 +165,9 @@ def _draw_observed(
     `zorder` places them. An explicit `alpha` scales the fill as well as the
     outline. The fill carries the legend entry.
     """
-    fill_alpha = theme.OBSERVED_FILL_ALPHA * (1.0 if alpha is None else alpha)
+    # An explicit alpha replaces the color's own, as it does for the outline.
+    base_alpha = to_rgba(color)[3] if alpha is None else alpha
+    fill_alpha = theme.OBSERVED_FILL_ALPHA * base_alpha
     ax.fill_between(
         x,
         bottom,

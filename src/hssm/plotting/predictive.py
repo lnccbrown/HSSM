@@ -531,7 +531,7 @@ def _process_lines(
         )
 
 
-@themed
+@themed("row", "col", "groups")
 def plot_predictive(
     model,
     dt: xr.DataTree | None = None,
@@ -750,7 +750,8 @@ def plot_predictive(
     Notes
     -----
     Figures this function creates use the HSSM theme (IBM Plex Sans, ink text
-    on white). Drawing into an `ax` you created keeps that figure's style.
+    on white). Drawing into a figure you made keeps that figure's style: an
+    `ax` you pass, or, for an unfaceted plot without `ax`, the open figure.
     """
     if kind not in ("hist", "kde"):
         raise ValueError(
