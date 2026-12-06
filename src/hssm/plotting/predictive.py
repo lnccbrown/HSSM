@@ -18,6 +18,7 @@ from scipy.stats import gaussian_kde
 from .theme import current_axes, targets_axes, themed
 from .utils import (
     DEFAULT_PREDICTIVE_COLORS,
+    OBSERVED_ZORDER,
     _band_alphas,
     _check_groups_and_groups_order,
     _check_sample_size,
@@ -308,7 +309,8 @@ def _plot_predictive_1D(
             linestyle=styles["linestyle"],
             linewidth=styles["linewidth"],
             alpha=user_alpha,
-            zorder=user_zorder,
+            # Beneath the predicted mean, which takes the user's zorder.
+            zorder=OBSERVED_ZORDER if user_zorder is None else user_zorder - 0.25,
             **kwargs,
         )
 

@@ -20,7 +20,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 from matplotlib._pylab_helpers import Gcf
 from matplotlib.figure import Figure
-from matplotlib.font_manager import FontProperties
+from matplotlib.font_manager import FontProperties, fontManager
 from matplotlib.text import Text
 
 from . import _design_tokens
@@ -46,6 +46,9 @@ LINE_WIDTH = _design_tokens.PLOT_LINE_WIDTH
 # Opacity of the observed-data fill, the light layer under the prediction.
 OBSERVED_FILL_ALPHA = 0.3
 
+# Font family names matplotlib reads from the ``font.<name>`` rc lists.
+_GENERIC_FAMILIES = ("serif", "sans-serif", "cursive", "fantasy", "monospace")
+
 # A copy, so a caller changing it cannot change the vendored module's dict.
 MPL_RC = cast("dict[RcKeyType, Any]", copy.deepcopy(_design_tokens.MPL_RC))
 
@@ -66,15 +69,37 @@ def pin_style(fig: Figure) -> None:
 
     Matplotlib resolves the font family and creates tick labels when it draws,
     which in a notebook happens after the style context has ended. Call this
-    inside the context, once the figure is drawn into.
+    inside the context, once the figure is drawn into. Texts given a font
+    family of their own keep it.
     """
-    font = FontProperties().get_name()
+    family = list(mpl.rcParams["font.family"])
+    fonts = _installed_fonts(family)
     for axes in fig.axes:
         # Later ticks copy their style from the first one, made here.
         axes.xaxis.get_major_ticks()
         axes.yaxis.get_major_ticks()
     for text in fig.findobj(Text):
-        text.set_fontfamily(font)
+        if text.get_fontfamily() == family:
+            text.set_fontfamily(fonts)
+
+
+def _installed_fonts(family: list[str]) -> list[str]:
+    """Return the installed fonts `family` names, in order.
+
+    The whole list, so a glyph the first font lacks falls back to the next.
+    """
+    names = [
+        font
+        for name in family
+        for font in (
+            mpl.rcParams[cast("RcKeyType", f"font.{name}")]
+            if name in _GENERIC_FAMILIES
+            else [name]
+        )
+    ]
+    installed = {font.name for font in fontManager.ttflist}
+    fonts = [name for name in dict.fromkeys(names) if name in installed]
+    return fonts or [FontProperties().get_name()]
 
 
 def _figures(result: object) -> list[Figure]:
