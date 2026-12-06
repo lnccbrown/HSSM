@@ -1,6 +1,7 @@
 """Tests for quantile-probability plotting helpers and public API."""
 
 import matplotlib.colors as mcolors
+from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -13,6 +14,7 @@ from hssm.plotting.quantile_probability import (
     _plot_quantile_probability_2D,
     plot_quantile_probability,
 )
+from hssm.plotting import theme
 from hssm.plotting.utils import _get_plotting_df
 
 hssm.set_floatX("float32")
@@ -121,6 +123,60 @@ def test__plot_quantile_probability_1D_default_quantiles():
     labels = set(ax.get_legend_handles_labels()[1])
     assert labels == {"0.1", "0.3", "0.5", "0.7", "0.9"}
     plt.close(fig)
+
+
+def _quantile_line_colors(ax):
+    handles, labels = ax.get_legend_handles_labels()
+    return {
+        label: mcolors.to_hex(handle.get_color())
+        for handle, label in zip(handles, labels)
+        if isinstance(handle, Line2D) and handle.get_marker() == "X"
+    }
+
+
+def test__plot_quantile_probability_1D_colors_the_quantiles_along_the_wave():
+    """Ordered quantiles take ordered colors, dark to light."""
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(_qp_df_with_wide_predictions(), cond="stim", ax=ax)
+
+    colors = _quantile_line_colors(ax)
+    assert [colors[q] for q in ["0.1", "0.3", "0.5", "0.7", "0.9"]] == (
+        theme.wave_colors(5, theme.LINE_WAVE)
+    )
+    plt.close(fig)
+
+
+def test__plot_quantile_probability_1D_palette_overrides_the_wave():
+    fig, ax = plt.subplots()
+
+    _plot_quantile_probability_1D(
+        _qp_df_with_wide_predictions(), cond="stim", ax=ax, palette=["#000000"] * 5
+    )
+
+    assert set(_quantile_line_colors(ax).values()) == {"#000000"}
+    plt.close(fig)
+
+
+def test_plot_quantile_probability_draws_in_the_theme():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(
+        {
+            "rt": rng.uniform(0.3, 2.0, 200),
+            "response": rng.choice([-1.0, 1.0], 200),
+            "stim": rng.choice(["LL", "WW"], 200),
+        }
+    )
+    model = hssm.HSSM(data=df, model="ddm")
+    plt.close("all")
+
+    ax = plot_quantile_probability(model, cond="stim", data=df, predictive_group=None)
+    ax.figure.canvas.draw()
+
+    assert mcolors.to_hex(ax.figure.get_facecolor()) == theme.PAPER
+    assert mcolors.to_hex(ax.title.get_color()) == theme.INK
+    assert ax.title.get_fontfamily() != ["sans-serif"]
+    plt.close("all")
 
 
 def test__plot_quantile_probability_1D_ignores_legend_entries_without_color():

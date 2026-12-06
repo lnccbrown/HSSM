@@ -17,6 +17,7 @@ from matplotlib.patches import Ellipse
 from scipy.stats import chi2
 from seaborn import FacetGrid
 
+from .theme import LINE_WAVE, themed, wave_colors
 from .utils import (
     _check_groups_and_groups_order,
     _get_plotting_df,
@@ -189,11 +190,17 @@ def _plot_quantile_probability_1D(
 
     ax = kwargs.pop("ax", None) or plt.gca()
 
+    # Quantiles are ordered, so they take ordered colors, dark to light along the
+    # wave. A `palette` in the kwargs or the dicts below replaces it.
+    levels = sorted(plot_data[hue].unique())
+    palette = dict(zip(levels, wave_colors(len(levels), LINE_WAVE)))
+
     # Seaborn outlines markers in white, which cuts the line around each marker and
     # hides its step between conditions with nearly equal proportions
     data_kwargs_default = {
         "marker": "X",
         "markeredgewidth": 0,
+        "palette": palette,
     }
 
     # Top-level kwargs apply to both plots; the explicit dict overrides them.
@@ -237,6 +244,7 @@ def _plot_quantile_probability_1D(
             predictive_samples_kwargs_default = {
                 "marker": "o",
                 "alpha": 0.3,
+                "palette": palette,
             }
 
             # Normalize each layer before merging so aliases such as ``lw`` and
@@ -467,6 +475,7 @@ def _plot_quantile_probability_2D(
     return g
 
 
+@themed
 def plot_quantile_probability(
     model,
     cond: str,
@@ -606,6 +615,8 @@ def plot_quantile_probability(
         plot. Defaults to None, which keeps the previous, unseeded behavior.
     kwargs : optional
         Keyword arguments passed to both seaborn.lineplot and seaborn.scatterplot.
+        By default the quantiles take ordered colors from the design-system wave,
+        dark to light; pass `palette` to choose others.
 
     Returns
     -------
@@ -614,6 +625,11 @@ def plot_quantile_probability(
         If `row` or `col` is provided (but not `groups`), returns a FacetGrid object.
         If `groups` is provided, returns a list of FacetGrid objects, one for each
         group.
+
+    Notes
+    -----
+    Figures this function creates use the HSSM theme (IBM Plex Sans, ink text
+    on white). Drawing into an `ax` you created keeps that figure's style.
     """
     if model.n_choices is None:
         raise ValueError("Quantile-probability plots require categorical responses.")

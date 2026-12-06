@@ -32,6 +32,7 @@ from ..config import BaseModelConfig, _resolve_response_domains
 from ..defaults import INITVAL_SETTINGS
 from ..modelconfig import get_default_model_config
 from ..param.utils import _clamp_default_initval_to_bounds
+from ..plotting import theme
 from .config import RSSSMConfig
 from .likelihoods.builder import make_hmm_logp_op
 from .likelihoods.emissions import resolve_emission_dist
@@ -1374,6 +1375,7 @@ class RSSSM(HSSMBase):
         idata = cast("DataTree", idata if idata is not None else self.traces)
         return _compute_ll(self, idata)
 
+    @theme.themed
     def plot_regime_recovery(
         self,
         regimes_idata: DataTree | None = None,
@@ -1384,6 +1386,10 @@ class RSSSM(HSSMBase):
         seed: int | None = None,
     ):
         """Stacked-area plot of the posterior regime probabilities over trials.
+
+        Regimes take evenly spaced colors from the design-system wave and the
+        true sequence is drawn in ink. A figure this method creates uses the
+        HSSM theme; an `ax` you pass keeps its figure's style.
 
         Parameters
         ----------
@@ -1422,6 +1428,7 @@ class RSSSM(HSSMBase):
             trials,
             *(freq[:, k] for k in range(self.K)),
             labels=[f"regime {k}" for k in range(self.K)],
+            colors=theme.wave_colors(self.K),
             alpha=0.8,
         )
         if true_regimes is not None:
@@ -1431,7 +1438,7 @@ class RSSSM(HSSMBase):
                 trials,
                 np.asarray(true_regimes)[:n_real] / (self.K - 1),
                 where="mid",
-                color="black",
+                color=theme.INK,
                 lw=1.0,
                 label="true regime" if self.K == 2 else "true regime / (K - 1)",
             )
