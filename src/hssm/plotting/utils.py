@@ -16,6 +16,28 @@ from . import theme
 
 _logger = logging.getLogger("hssm")
 
+# Artist properties a line and a fill share: the observed fill takes these from
+# the kwargs meant for the observed outline.
+_SHARED_ARTIST_KWARGS = frozenset(
+    {
+        "agg_filter",
+        "animated",
+        "clip_box",
+        "clip_on",
+        "clip_path",
+        "gid",
+        "in_layout",
+        "path_effects",
+        "picker",
+        "rasterized",
+        "sketch_params",
+        "snap",
+        "transform",
+        "url",
+        "visible",
+    }
+)
+
 
 def _xarray_to_df(
     posterior: xr.DataArray,
@@ -163,7 +185,9 @@ def _draw_observed(
     A translucent fill from `bottom` up to the curve, and the curve as its
     outline. Both sit under the predictive layers (zorder 1 and up) unless
     `zorder` places them. An explicit `alpha` scales the fill as well as the
-    outline. The fill carries the legend entry.
+    outline, and the fill takes the artist properties a line and a fill share
+    (such as `visible` and `transform`) from `kwargs`. The fill carries the
+    legend entry.
     """
     # An explicit alpha replaces the color's own, as it does for the outline.
     base_alpha = to_rgba(color)[3] if alpha is None else alpha
@@ -177,6 +201,7 @@ def _draw_observed(
         linewidth=0,
         zorder=0 if zorder is None else zorder,
         label=label,
+        **{key: value for key, value in kwargs.items() if key in _SHARED_ARTIST_KWARGS},
     )
     ax.plot(
         x,

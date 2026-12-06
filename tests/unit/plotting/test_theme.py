@@ -112,6 +112,34 @@ def test_drawing_into_the_open_figure_keeps_the_callers_style():
     assert _text_colors(ax) == {"#ffffff"}
 
 
+DARK_CALLER = {**CALLER_STYLE, "axes.facecolor": "#000000"}
+
+
+def test_axes_made_in_a_callers_empty_figure_take_the_callers_style():
+    with mpl.rc_context(DARK_CALLER):
+        fig = plt.figure()
+        ax = _plot()
+
+    assert ax.figure is fig
+    assert to_hex(ax.get_facecolor()) == "#000000"
+    assert _text_colors(ax) == {"#ffffff"}
+
+
+def test_plot_predictive_into_a_callers_empty_figure_takes_the_callers_style(ddm):
+    with mpl.rc_context(DARK_CALLER):
+        fig = plt.figure()
+        ax = ddm.plot_predictive(
+            dt=_prior_predictive(),
+            predictive_group="prior_predictive",
+            n_samples=None,
+            bins=4,
+        )
+
+    assert ax.figure is fig
+    assert to_hex(ax.get_facecolor()) == "#000000"
+    assert _text_colors(ax) == {"#ffffff"}
+
+
 def test_a_new_figure_is_themed_even_with_a_figure_open():
     with mpl.rc_context(CALLER_STYLE):
         fig, _ = plt.subplots()
