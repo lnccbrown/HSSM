@@ -17,7 +17,7 @@ from matplotlib.patches import Ellipse
 from scipy.stats import chi2
 from seaborn import FacetGrid
 
-from .theme import LINE_WAVE, themed, wave_colors
+from .theme import LINE_WAVE, targets_axes, themed, wave_colors
 from .utils import (
     _check_groups_and_groups_order,
     _get_plotting_df,
@@ -136,6 +136,7 @@ def _compute_ellipse_params(
     }
 
 
+@targets_axes
 def _plot_quantile_probability_1D(
     data: pd.DataFrame,
     cond: str,
@@ -482,7 +483,7 @@ def _plot_quantile_probability_2D(
     return g
 
 
-@themed("row", "col", "groups")
+@themed
 def plot_quantile_probability(
     model,
     cond: str,

@@ -20,7 +20,7 @@ from ssms.basic_simulators.simulator import simulator
 # Original model cartoon plot from gui
 from ..defaults import SupportedModels, default_model_config
 from .predictive import _legend_order, _process_colors, _process_lines
-from .theme import themed
+from .theme import targets_axes, themed
 from .utils import (
     DEFAULT_PREDICTIVE_COLORS,
     _band_alphas,
@@ -121,6 +121,7 @@ def _resolve_uncertainty_from_legacy(
     return None, alpha_mean
 
 
+@targets_axes
 def _plot_model_cartoon_1D(
     data: pd.DataFrame,
     model_name: str,
@@ -489,7 +490,7 @@ def _make_dt_mean_prior(dt: xr.DataTree) -> xr.DataTree:
     return _make_dt_mean_group(dt, "prior")
 
 
-@themed("row", "col", "groups")
+@themed
 def plot_model_cartoon(
     model,
     dt: xr.DataTree | None = None,
@@ -741,8 +742,8 @@ def plot_model_cartoon(
     Notes
     -----
     Figures this function creates use the HSSM theme (IBM Plex Sans, ink text
-    on white). Drawing into a figure you made keeps that figure's style: an
-    `ax` you pass, or, for an unfaceted plot without `ax`, the open figure.
+    on white). Drawing into a figure that was already open, an `ax` you pass
+    or pyplot's current figure, keeps that figure's style.
     """
     if model.n_choices is None:
         raise ValueError("Model cartoons require categorical responses.")

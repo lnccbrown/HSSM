@@ -143,6 +143,39 @@ def _ascending_initval(
     return pm.pytensorf.floatX(grid)
 
 
+@theme.targets_axes
+def _draw_regime_recovery(freq: np.ndarray, true_regimes: Any, *, ax: Any) -> Any:
+    """Draw the regime probabilities `freq` (trials x regimes) into `ax`."""
+    n_regimes = freq.shape[1]
+    n_real = int(np.sum(~np.isnan(freq[:, 0])))
+    freq = freq[:n_real]
+    trials = np.arange(n_real)
+    ax.stackplot(
+        trials,
+        *(freq[:, k] for k in range(n_regimes)),
+        labels=[f"regime {k}" for k in range(n_regimes)],
+        colors=theme.wave_colors(n_regimes),
+        alpha=0.8,
+    )
+    if true_regimes is not None:
+        # Regime k is drawn at k / (K - 1), so that every regime lies on the
+        # [0, 1] probability axis (unchanged for K = 2).
+        ax.step(
+            trials,
+            np.asarray(true_regimes)[:n_real] / (n_regimes - 1),
+            where="mid",
+            color=theme.INK,
+            lw=1.0,
+            label="true regime" if n_regimes == 2 else "true regime / (K - 1)",
+        )
+    ax.set_xlabel("trial")
+    ax.set_ylabel("P(regime | data)")
+    ax.set_ylim(0, 1)
+    ax.set_xlim(0, max(n_real - 1, 1))
+    ax.legend(loc="upper right", fontsize=8)
+    return ax
+
+
 class RSSSM(HSSMBase):
     """Regime-Switching Sequential Sampling Model.
 
@@ -1375,7 +1408,7 @@ class RSSSM(HSSMBase):
         idata = cast("DataTree", idata if idata is not None else self.traces)
         return _compute_ll(self, idata)
 
-    @theme.themed()
+    @theme.themed
     def plot_regime_recovery(
         self,
         regimes_idata: DataTree | None = None,
@@ -1418,33 +1451,6 @@ class RSSSM(HSSMBase):
         freq = regimes_idata.posterior_regimes[  # type: ignore[attr-defined]
             "regime_sample_frequency"
         ].values[participant]  # (T, K)
-        n_real = int(np.sum(~np.isnan(freq[:, 0])))
-        freq = freq[:n_real]
-        trials = np.arange(n_real)
-
         if ax is None:
             _, ax = plt.subplots(figsize=(12, 3))
-        ax.stackplot(
-            trials,
-            *(freq[:, k] for k in range(self.K)),
-            labels=[f"regime {k}" for k in range(self.K)],
-            colors=theme.wave_colors(self.K),
-            alpha=0.8,
-        )
-        if true_regimes is not None:
-            # Regime k is drawn at k / (K - 1), so that every regime lies on the
-            # [0, 1] probability axis (unchanged for K = 2).
-            ax.step(
-                trials,
-                np.asarray(true_regimes)[:n_real] / (self.K - 1),
-                where="mid",
-                color=theme.INK,
-                lw=1.0,
-                label="true regime" if self.K == 2 else "true regime / (K - 1)",
-            )
-        ax.set_xlabel("trial")
-        ax.set_ylabel("P(regime | data)")
-        ax.set_ylim(0, 1)
-        ax.set_xlim(0, max(n_real - 1, 1))
-        ax.legend(loc="upper right", fontsize=8)
-        return ax
+        return _draw_regime_recovery(freq, true_regimes, ax=ax)

@@ -467,6 +467,28 @@ def test_plot_regime_recovery_draws_in_the_theme():
     plt.close("all")
 
 
+def test_plot_regime_recovery_into_a_callers_ax_keeps_the_callers_style():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import to_hex
+
+    plt.close("all")
+    model, regimes = _fitted_model()
+    idata = _fake_posterior(
+        [0.2, 1.5], 0.8, 0.5, 0.3, [[0.9, 0.1], [0.1, 0.9]], n_draws=5
+    )
+    reg = model.infer_regimes(idata, n_draws=5, seed=0)
+    with matplotlib.rc_context({"text.color": "#ffffff", "axes.labelcolor": "#ffffff"}):
+        _, ax = plt.subplots()
+        model.plot_regime_recovery(reg, 0, regimes, ax)
+
+    assert to_hex(ax.xaxis.label.get_color()) == "#ffffff"
+    assert {to_hex(t.get_color()) for t in ax.get_legend().get_texts()} == {"#ffffff"}
+    plt.close("all")
+
+
 def test_lan_backend_ffbs_and_log_likelihood():
     """FFBS + per-trial logp run on a LAN-only emission (`angle`, jax backend).
 
