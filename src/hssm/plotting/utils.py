@@ -8,11 +8,38 @@ import matplotlib as mpl
 import numpy as np
 import pandas as pd
 import xarray as xr
+from matplotlib.colors import to_rgba
 from seaborn import FacetGrid
 
 from ..utils import _random_sample
+from . import theme
 
 _logger = logging.getLogger("hssm")
+
+# The observed outline's zorder: beneath the predictive layers (1 and up).
+OBSERVED_ZORDER = 0.5
+
+# Artist properties a line and a fill share: the observed fill takes these from
+# the kwargs meant for the observed outline.
+_SHARED_ARTIST_KWARGS = frozenset(
+    {
+        "agg_filter",
+        "animated",
+        "clip_box",
+        "clip_on",
+        "clip_path",
+        "gid",
+        "in_layout",
+        "path_effects",
+        "picker",
+        "rasterized",
+        "sketch_params",
+        "snap",
+        "transform",
+        "url",
+        "visible",
+    }
+)
 
 
 def _xarray_to_df(
@@ -109,10 +136,9 @@ def _process_data(
     return data
 
 
-# The HSSM house palette for predictive plots, in [predicted, observed] order.
-# Validated for CVD safety (deutan dE 16.1, tritan 36.0, normal 31.9 on a white
-# surface). Shared with model_cartoon.py — change it here, nowhere else.
-DEFAULT_PREDICTIVE_COLORS: list[str] = ["#ec205b", "#338fb8"]
+# The design-system plot colours, in [predicted, observed] order. Shared with
+# model_cartoon.py; they come from the generated tokens through theme.py.
+DEFAULT_PREDICTIVE_COLORS: list[str] = [theme.PREDICTED, theme.OBSERVED]
 
 
 def _curve_xy(
@@ -141,6 +167,56 @@ def _band_alphas(base_alpha: float, n_bands: int) -> np.ndarray:
     `_hdi_to_intervals` returns) and draw back-to-front.
     """
     return np.linspace(base_alpha, 0.45 * base_alpha, n_bands)[::-1]
+
+
+def _draw_observed(
+    ax: Any,
+    x: np.ndarray,
+    y: np.ndarray,
+    *,
+    color: Any,
+    linestyle: Any,
+    linewidth: Any,
+    bottom: float = 0.0,
+    alpha: float | None = None,
+    zorder: float = OBSERVED_ZORDER,
+    label: str = "observed",
+    **kwargs: Any,
+) -> None:
+    """Draw observed data as the light layer beneath the prediction.
+
+    A translucent fill from `bottom` up to the curve, and the curve as its
+    outline. The outline is drawn at `zorder` and the fill just beneath it; at
+    the default both sit under the predictive layers (zorder 1 and up). An
+    explicit `alpha` scales the fill as well as the outline, and the fill takes
+    the artist properties a line and a fill share (such as `visible` and
+    `transform`) from `kwargs`. The fill carries the legend entry.
+    """
+    # An explicit alpha replaces the color's own, as it does for the outline.
+    base_alpha = to_rgba(color)[3] if alpha is None else alpha
+    fill_alpha = theme.OBSERVED_FILL_ALPHA * base_alpha
+    ax.fill_between(
+        x,
+        bottom,
+        y,
+        color=color,
+        alpha=fill_alpha,
+        linewidth=0,
+        zorder=zorder - 0.5,
+        label=label,
+        **{key: value for key, value in kwargs.items() if key in _SHARED_ARTIST_KWARGS},
+    )
+    ax.plot(
+        x,
+        y,
+        color=color,
+        linestyle=linestyle,
+        linewidth=linewidth,
+        alpha=alpha,
+        zorder=zorder,
+        label="_nolegend_",
+        **kwargs,
+    )
 
 
 def _hdi_to_intervals(

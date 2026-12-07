@@ -20,11 +20,13 @@ from ssms.basic_simulators.simulator import simulator
 # Original model cartoon plot from gui
 from ..defaults import SupportedModels, default_model_config
 from .predictive import _legend_order, _process_colors, _process_lines
+from .theme import targets_axes, themed
 from .utils import (
     DEFAULT_PREDICTIVE_COLORS,
     _band_alphas,
     _check_groups_and_groups_order,
     _curve_xy,
+    _draw_observed,
     _get_plotting_df,
     _get_title,
     _hdi_to_intervals,
@@ -119,6 +121,7 @@ def _resolve_uncertainty_from_legacy(
     return None, alpha_mean
 
 
+@targets_axes
 def _plot_model_cartoon_1D(
     data: pd.DataFrame,
     model_name: str,
@@ -487,6 +490,7 @@ def _make_dt_mean_prior(dt: xr.DataTree) -> xr.DataTree:
     return _make_dt_mean_group(dt, "prior")
 
 
+@themed
 def plot_model_cartoon(
     model,
     dt: xr.DataTree | None = None,
@@ -565,7 +569,8 @@ def plot_model_cartoon(
         The type of predictive distribution to plot, by default "posterior_predictive".
         Can be "posterior_predictive" or "prior_predictive".
     plot_data : optional
-        Whether to plot the observed data, by default True.
+        Whether to plot the observed data, by default True. The data are drawn
+        as a light filled layer beneath the prediction.
     n_samples : optional
         When dt is provided, the number or proportion of predictive samples
         randomly drawn to be used from each chain for plotting. When dt is not
@@ -658,8 +663,9 @@ def plot_model_cartoon(
         color of posterior predictives, in which case an error will be thrown if
         `plot_data` is `True`. When a length-2 iterable, indicates the colors in the
         order of posterior predictives and observed data. The values must be
-        interpretable by matplotlib. When None, use default color palette, by default
-        None.
+        interpretable by matplotlib. When None, use the design-system colors:
+        `plot-predicted` for the prediction and `plot-observed` for the data, by
+        default None.
     linestyles : optional
         Linestyles to use for the different levels of the hue variable. When a `str`,
         the linestyle of both distributions. When a length-2 iterable, indicates the
@@ -732,6 +738,12 @@ def plot_model_cartoon(
     -------
     Axes | FacetGrid | list[FacetGrid]
         The matplotlib `axis` or seaborn `FacetGrid` object containing the plot.
+
+    Notes
+    -----
+    Figures this function creates use the HSSM theme (IBM Plex Sans, ink text
+    on white). Drawing into a figure that was already open, an `ax` you pass
+    or pyplot's current figure, keeps that figure's style.
     """
     if model.n_choices is None:
         raise ValueError("Model cartoons require categorical responses.")
@@ -1623,7 +1635,7 @@ def plot_func_model(
                     draw_mean=False,
                 )
 
-    # Observed data — always a plain line on top of the stack, never banded.
+    # Observed data — the light layer beneath the prediction, never banded.
     if obs_up is not None and obs_down is not None:
         ls_data = (
             linestyle_histogram_data
@@ -1637,13 +1649,14 @@ def plot_func_model(
         )
         for ax_twin, bottom, is_up in twin_sides:
             x_o, y_o = _curve_xy(bin_edges, obs_up if is_up else obs_down, step)
-            ax_twin.plot(
+            _draw_observed(
+                ax_twin,
                 x_o,
                 bottom + hist_scale * y_o,
+                bottom=bottom,
                 color=color_data,
                 linestyle=ls_data,
                 linewidth=lw_data,
-                zorder=4,
                 label="observed" if is_up else "_nolegend_",
             )
 
@@ -3068,13 +3081,14 @@ def plot_func_model_n(
         )
         for i, choice in enumerate(choices):
             x_o, y_o = _curve_xy(bin_edges, obs_densities[choice], step)
-            axis.plot(
+            _draw_observed(
+                axis,
                 x_o,
                 bottom + hist_scale * y_o,
+                bottom=bottom,
                 color=TRAJ_COLOR_DEFAULT_DICT[choice],
                 linestyle=ls_data,
                 linewidth=lw_data,
-                zorder=4,
                 label="observed" if i == 0 else "_nolegend_",
             )
 

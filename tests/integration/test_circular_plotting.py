@@ -73,6 +73,29 @@ def test_default_panels_share_predictive_sample(model, monkeypatch):
         plt.close(rt.figure)
 
 
+def test_paired_panels_are_themed_with_another_figure_open(model):
+    """The paired default makes its own figure, so it takes the HSSM theme."""
+    from matplotlib.colors import to_hex
+
+    from hssm.plotting import theme
+
+    with plt.rc_context({"figure.facecolor": "#000000", "text.color": "#ffffff"}):
+        previous, _ = plt.subplots()
+        rt, angle = model.plot_predictive(
+            dt=_predictives(),
+            predictive_group="prior_predictive",
+            n_samples=None,
+            bins=4,
+            x_range=(0, 4),
+        )
+    try:
+        assert rt.figure is not previous
+        assert to_hex(rt.figure.get_facecolor()) == theme.PAPER
+        assert to_hex(rt.title.get_color()) == theme.INK
+    finally:
+        plt.close("all")
+
+
 def test_angular_predictive_fractions_and_pointwise_band(model):
     """Compare masses and uncertainty with four manually constructed replicates."""
     ax = model.plot_predictive(
@@ -88,13 +111,14 @@ def test_angular_predictive_fractions_and_pointwise_band(model):
         assert ax.name == "polar"
         curves = {line.get_label(): line for line in ax.lines}
         theta, mean = curves["predicted"].get_data()
+        (observed,) = [line for line in ax.lines if line is not curves["predicted"]]
         # Full circle at the centers of four equal bins, closed at the seam.
         np.testing.assert_allclose(theta, np.arange(-3, 6, 2) * np.pi / 4)
         np.testing.assert_allclose(mean, [0.5, 0.25, 0, 0.25, 0.5])
         assert np.sum(mean[:-1]) == pytest.approx(1)
-        np.testing.assert_allclose(curves["observed"].get_ydata(), 0.25)
+        np.testing.assert_allclose(observed.get_ydata(), 0.25)
         # Quantiles across the four trial-fraction vectors (not across trials).
-        (ribbon,) = ax.collections
+        (ribbon,) = [c for c in ax.collections if c.get_label() != "observed"]
         vertices = ribbon.get_paths()[0].vertices
         for center, upper in zip(theta[:-1], [1, 0.25, 0, 0.25], strict=True):
             r = vertices[np.isclose(vertices[:, 0], center), 1]
