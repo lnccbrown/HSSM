@@ -28,6 +28,8 @@ MIB = 1024 * 1024
 _PSUTIL_AVAILABLE = True
 
 FIXTURES = Path(__file__).parent / "fixtures"
+# The participants the end-to-end cartoon tests keep (see the cartoon fixtures).
+CARTOON_PARTICIPANTS = [0, 1]
 
 
 @pytest.fixture(autouse=True)
@@ -274,13 +276,46 @@ def basic_hssm_model():
     return basic_hssm_model
 
 
-# Cartoon plot fixtures
+# Cartoon plot fixtures. The end-to-end cartoon tests check the pipeline (facets,
+# groups, prior/posterior, uncertainty modes), not the simulations, so they run
+# on two participants by two stimuli with a few trials each; the renderers are
+# covered with hand-built frames in tests/unit/plotting/test_model_cartoon.py.
+
+
+def _cartoon_data(data, stims, trials, by=()):
+    """Keep two participants and `stims`, with `trials` per cell of `by`."""
+    kept = data[data["participant_id"].isin(CARTOON_PARTICIPANTS)]
+    kept = kept[kept["stim"].isin(stims)]
+    cells = ["participant_id", "stim", *by]
+    return kept.groupby(cells, group_keys=False).head(trials).reset_index(drop=True)
+
+
+def _cartoon_posterior(path, stim_dim, stims):
+    """Load a fitted posterior and keep the levels `_cartoon_data` keeps.
+
+    `stims` are the non-reference levels of the stimulus term. The other
+    groups describe the full data set, so only the posterior is kept.
+    """
+    posterior = az.from_netcdf(path)["posterior"].to_dataset()
+    posterior = posterior.sel(
+        participant_id__factor_dim=[str(p) for p in CARTOON_PARTICIPANTS],
+        **{stim_dim: stims},
+    )
+    return xr.DataTree.from_dict({"posterior": posterior})
+
+
 @pytest.fixture
-def cav_model_cartoon(cavanagh_test):
+def cartoon_test_data(cavanagh_test):
+    """Return the Cavanagh test data cut down for cartoon plots."""
+    return _cartoon_data(cavanagh_test, ["LL", "WL"], trials=10, by=["dbs"])
+
+
+@pytest.fixture
+def cav_model_cartoon(cartoon_test_data):
     """Return a Cavanagh model for cartoon plots."""
     cav_model = hssm.HSSM(
         model="ddm",
-        data=cavanagh_test,
+        data=cartoon_test_data,
         include=[
             {
                 "name": "v",
@@ -302,14 +337,14 @@ def cav_model_cartoon(cavanagh_test):
         p_outlier=0.00,
     )
 
-    # Attach trace
-    idata_cav = az.from_netcdf(FIXTURES / "idata_cavanagh_cartoon.nc")
-    cav_model._inference_obj = idata_cav
+    cav_model._inference_obj = _cartoon_posterior(
+        FIXTURES / "idata_cavanagh_cartoon.nc", "v_stim_dim", ["WL"]
+    )
     return cav_model
 
 
 @pytest.fixture
-def intercept_only_ddm_cartoon(cavanagh_test):
+def intercept_only_ddm_cartoon(cartoon_test_data):
     """Intercept-only DDM model (no regression covariates).
 
     This covers the case where Bambi >= 0.17 returns scalar deterministics
@@ -318,7 +353,7 @@ def intercept_only_ddm_cartoon(cavanagh_test):
     """
     model = hssm.HSSM(
         model="ddm",
-        data=cavanagh_test,
+        data=cartoon_test_data,
         p_outlier=0.00,
     )
 
@@ -368,10 +403,12 @@ def minimal_posterior_datatree():
 @pytest.fixture
 def race_model_cartoon():
     """Return a race model for cartoon plots."""
-    my_race_data = pd.read_csv(FIXTURES / "data_race.csv")
+    race_data = _cartoon_data(
+        pd.read_csv(FIXTURES / "data_race.csv"), ["high", "low"], trials=20
+    )
     race_model = hssm.HSSM(
         model="race_no_bias_angle_4",
-        data=my_race_data,
+        data=race_data,
         include=[
             {
                 "name": "v0",
@@ -392,9 +429,9 @@ def race_model_cartoon():
         ],
         p_outlier=0.00,
     )
-    # Attach trace
-    idata_race = az.from_netcdf(FIXTURES / "test_idata_race.nc")
-    race_model._inference_obj = idata_race
+    race_model._inference_obj = _cartoon_posterior(
+        FIXTURES / "test_idata_race.nc", "v0_stim_dim", ["low"]
+    )
     return race_model
 
 
