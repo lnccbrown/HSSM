@@ -55,7 +55,7 @@ jobs:
         run: |
           case "$SYSTEM_PROFILE" in
             none)
-              exit 0
+              packages=()
               ;;
             blas-lapack)
               packages=(libblas-dev liblapack-dev)
@@ -64,6 +64,10 @@ jobs:
               packages=(libgsl-dev)
               ;;
           esac
+          # Notebooks executed by the docs build render their figures here.
+          # Matplotlib cannot use the self-hosted woff2 files, so IBM Plex
+          # comes from the distribution for every profile.
+          packages+=(fonts-ibm-plex)
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends "${packages[@]}"
 
