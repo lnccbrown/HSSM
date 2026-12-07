@@ -9,7 +9,6 @@ import hssm
 hssm.set_floatX("float32")
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize(
     [
         "n_trajectories",
@@ -78,7 +77,6 @@ def test_plot_model_cartoon_2_choice(
         assert len(ax) == len(cav_model_cartoon.data[groups[0]].unique())
 
 
-@pytest.mark.slow
 def test_plot_model_cartoon_legacy_booleans(cav_model_cartoon):
     """The deprecated boolean spellings still work, with a FutureWarning."""
     with pytest.warns(FutureWarning):
@@ -99,7 +97,6 @@ def test_plot_model_cartoon_legacy_booleans(cav_model_cartoon):
         )
 
 
-@pytest.mark.slow
 def test_plot_model_cartoon_intercept_only(intercept_only_ddm_cartoon):
     """Test plot_model_cartoon with intercept-only DDM (no regression).
 
@@ -117,7 +114,6 @@ def test_plot_model_cartoon_intercept_only(intercept_only_ddm_cartoon):
     assert ax is not None
 
 
-@pytest.mark.slow
 def test_plot_model_cartoon_random_state_end_to_end(cav_model_cartoon):
     """Same random_state => identical figure through the full public path
     (draw selection, simulations, trajectories)."""
@@ -149,7 +145,6 @@ def test_plot_model_cartoon_random_state_end_to_end(cav_model_cartoon):
         np.testing.assert_array_equal(a, b)
 
 
-@pytest.mark.slow
 def test_plot_model_cartoon_obs_conditioning(cav_model_cartoon):
     """obs= conditions the cartoon on one trial of the regression model."""
     ax = hssm.plotting.plot_model_cartoon(
@@ -165,7 +160,6 @@ def test_plot_model_cartoon_obs_conditioning(cav_model_cartoon):
         hssm.plotting.plot_model_cartoon(cav_model_cartoon, n_samples=3, obs=10_000_000)
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize(
     [
         "n_trajectories",
