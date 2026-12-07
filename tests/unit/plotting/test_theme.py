@@ -265,23 +265,25 @@ def test_plot_predictive_draws_in_the_theme(ddm):
     assert observed.get_zorder() < lines["predicted"].get_zorder()
 
 
-def test_observed_data_stays_beneath_the_prediction_at_a_users_zorder(ddm):
+@pytest.mark.parametrize("zorder", [5, 0.2])
+def test_observed_data_stays_beneath_the_prediction_at_a_users_zorder(ddm, zorder):
     ax = ddm.plot_predictive(
         dt=_prior_predictive(),
         predictive_group="prior_predictive",
         n_samples=None,
         bins=4,
-        zorder=5,
+        uncertainty="both",
+        zorder=zorder,
     )
 
-    predicted = next(line for line in ax.get_lines() if line.get_label() == "predicted")
-    observed = [
-        artist
-        for artist in [*ax.get_lines(), *ax.collections]
-        if to_hex(_color(artist)) == theme.OBSERVED
-    ]
+    layers = [*ax.get_lines(), *ax.collections]
+    observed = [a for a in layers if to_hex(_color(a)) == theme.OBSERVED]
+    predicted = [a for a in layers if to_hex(_color(a)) == theme.PREDICTED]
     assert len(observed) == 2
-    assert max(a.get_zorder() for a in observed) < predicted.get_zorder() == 5
+    assert zorder in {a.get_zorder() for a in predicted}
+    assert max(a.get_zorder() for a in observed) < min(
+        a.get_zorder() for a in predicted
+    )
 
 
 def test_plot_predictive_into_a_callers_ax_keeps_the_callers_text_color(ddm):

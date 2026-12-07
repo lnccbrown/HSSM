@@ -309,8 +309,13 @@ def _plot_predictive_1D(
             linestyle=styles["linestyle"],
             linewidth=styles["linewidth"],
             alpha=user_alpha,
-            # Beneath the predicted mean, which takes the user's zorder.
-            zorder=OBSERVED_ZORDER if user_zorder is None else user_zorder - 0.25,
+            # Beneath every predictive layer: the draws and bands (1 and up) and
+            # the mean, which takes the user's zorder.
+            zorder=(
+                OBSERVED_ZORDER
+                if user_zorder is None
+                else min(OBSERVED_ZORDER, user_zorder - 0.25)
+            ),
             **kwargs,
         )
 
