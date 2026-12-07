@@ -390,6 +390,18 @@ def test_a_figure_closed_in_the_block_keeps_the_theme():
     assert ax.title.get_fontfamily() == list(fonts)
 
 
+def test_text_added_after_a_nested_block_keeps_the_theme():
+    fonts = _themed_fonts()
+
+    with theme.plot_style():
+        with theme.plot_style():
+            fig, ax = plt.subplots()
+        text = ax.text(0.5, 0.5, "note")
+    fig.canvas.draw()
+
+    assert text.get_fontfamily() == list(fonts)
+
+
 def test_plot_style_leaves_figures_made_before_the_block_alone():
     fig, ax = plt.subplots()
     ax.set_xlabel("x")

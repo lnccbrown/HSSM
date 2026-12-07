@@ -73,6 +73,7 @@ def plot_style() -> Iterator[None]:
     block keep the caller's style. The figures made inside it keep the theme
     when they are drawn later, as a notebook does after the cell.
     """
+    enclosing = _MADE.get()
     made: list[Figure] = []
     token = _MADE.set(made)
     # Pyplot calls the hooks on each figure it makes, so a figure closed in the
@@ -88,6 +89,10 @@ def plot_style() -> Iterator[None]:
                     pin_style(fig)
     finally:
         _MADE.reset(token)
+        # An enclosing block pins them again at its end, for what is drawn
+        # into them in between.
+        if enclosing is not None:
+            enclosing.extend(made)
 
 
 # The figures pyplot made inside the innermost `plot_style` block.
