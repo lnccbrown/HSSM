@@ -18,17 +18,19 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib._pylab_helpers import Gcf
-from matplotlib.figure import Figure
+from matplotlib.colors import LinearSegmentedColormap, to_hex
 from matplotlib.font_manager import FontProperties, fontManager
 from matplotlib.text import Text
 
 from . import _design_tokens
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Sequence
 
     from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
     from matplotlib.typing import RcKeyType
 
 P = ParamSpec("P")
@@ -46,6 +48,11 @@ LINE_WIDTH = _design_tokens.PLOT_LINE_WIDTH
 # Opacity of the observed-data fill, the light layer under the prediction.
 OBSERVED_FILL_ALPHA = 0.3
 
+WAVE = _design_tokens.WAVE
+# The wave from its darkest stop to plot-observed, the lightest that still
+# reads as a line on white (3.2:1, at 1.5 pt or more).
+LINE_WAVE = WAVE[: WAVE.index(OBSERVED) + 1]
+
 # Font family names matplotlib reads from the ``font.<name>`` rc lists.
 _GENERIC_FAMILIES = ("serif", "sans-serif", "cursive", "fantasy", "monospace")
 
@@ -55,13 +62,51 @@ MPL_RC = cast("dict[RcKeyType, Any]", copy.deepcopy(_design_tokens.MPL_RC))
 
 @contextmanager
 def plot_style() -> Iterator[None]:
-    """Apply the HSSM theme to the figures created inside the block.
+    """Draw the figures created inside the block in the HSSM theme.
 
-    A style context, not a global change: figures made after the block keep
-    the caller's style.
+    Use it around plots HSSM does not theme itself, such as ArviZ's::
+
+        with hssm.plotting.plot_style():
+            azp.plot_trace_dist(idata)
+
+    A style context, not a global change: figures made before or after the
+    block keep the caller's style. The figures made inside it keep the theme
+    when they are drawn later, as a notebook does after the cell.
     """
-    with mpl.rc_context(MPL_RC):
-        yield
+    enclosing = _MADE.get()
+    made: list[Figure] = []
+    token = _MADE.set(made)
+    # Pyplot calls the hooks on each figure it makes, so a figure closed in the
+    # block is pinned too.
+    hooks = list(dict.fromkeys([*mpl.rcParams["figure.hooks"], _RECORD_HOOK]))
+    try:
+        with mpl.rc_context({**MPL_RC, "figure.hooks": hooks}):
+            try:
+                yield
+            finally:
+                # Also on an error, so a figure made before it keeps the theme.
+                for fig in made:
+                    pin_style(fig)
+    finally:
+        _MADE.reset(token)
+        # An enclosing block pins them again at its end, for what is drawn
+        # into them in between.
+        if enclosing is not None:
+            enclosing.extend(made)
+
+
+# The figures pyplot made inside the innermost `plot_style` block.
+_MADE: ContextVar[list[Figure] | None] = ContextVar("hssm_style_figures", default=None)
+
+
+def _record_figure(fig: Figure) -> None:
+    """Note a figure made in a `plot_style` block; a ``figure.hooks`` entry."""
+    made = _MADE.get()
+    if made is not None:
+        made.append(fig)
+
+
+_RECORD_HOOK = f"{__name__}:{_record_figure.__name__}"
 
 
 def pin_style(fig: Figure) -> None:
@@ -102,14 +147,6 @@ def _installed_fonts(family: list[str]) -> list[str]:
     return fonts or [FontProperties().get_name()]
 
 
-def _figures(result: object) -> list[Figure]:
-    """Return the figures behind a plotting function's return value."""
-    if isinstance(result, (list, tuple)):
-        return [fig for item in result for fig in _figures(item)]
-    figure = getattr(result, "figure", None)  # an Axes or a seaborn grid
-    return [figure] if isinstance(figure, Figure) else []
-
-
 @dataclass(frozen=True)
 class _ThemedCall:
     """What a themed call needs to give a caller's figure back its style."""
@@ -136,17 +173,9 @@ def themed(func: Callable[P, R]) -> Callable[P, R]:
         token = _CALL.set(_ThemedCall(callers_rc, existing))
         try:
             with plot_style():
-                result = func(*args, **kwargs)
-                new = {
-                    id(fig): fig
-                    for fig in _figures(result)
-                    if _made_after(fig, existing)
-                }
-                for fig in new.values():
-                    pin_style(fig)
+                return func(*args, **kwargs)
         finally:
             _CALL.reset(token)
-        return result
 
     return wrapper
 
@@ -204,3 +233,14 @@ def _made_after(fig: Figure, existing: frozenset[Figure]) -> bool:
     Figures, not their numbers: a figure made under a closed one's number is new.
     """
     return fig not in existing and fig in _pyplot_figures()
+
+
+def wave_colors(n: int, stops: Sequence[str] = WAVE) -> list[str]:
+    """Return `n` colours spread evenly along `stops`, dark to light.
+
+    For ordered categories, such as quantiles. Pass `LINE_WAVE` for lines.
+    """
+    if n == 1 or len(stops) == 1:
+        return [stops[0]] * n
+    cmap = LinearSegmentedColormap.from_list("hssm-wave", list(stops))
+    return [to_hex(cmap(x)) for x in np.linspace(0, 1, n)]

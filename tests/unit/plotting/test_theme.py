@@ -332,3 +332,123 @@ def _color(artist):
     if isinstance(artist, PolyCollection):
         return artist.get_facecolor()[0]
     return artist.get_color()
+
+
+def test_plot_style_is_public():
+    assert hssm.plotting.plot_style is theme.plot_style
+
+
+def test_figures_made_in_a_plot_style_block_keep_the_theme():
+    fonts = _themed_fonts()
+
+    with theme.plot_style():
+        fig, ax = plt.subplots()
+        ax.set_title("title")
+        ax.plot([0, 1], [0, 1])
+    fig.canvas.draw()
+
+    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(fig)} == {fonts}
+    assert {to_hex(label.get_color()) for label in ax.get_xticklabels()} == {theme.INK}
+
+
+def test_a_figure_made_before_an_error_in_the_block_keeps_the_theme():
+    fonts = _themed_fonts()
+
+    with pytest.raises(RuntimeError), theme.plot_style():
+        fig, ax = plt.subplots()
+        ax.set_title("title")
+        raise RuntimeError
+    fig.canvas.draw()
+
+    assert ax.title.get_fontfamily() == list(fonts)
+
+
+def test_a_figure_replacing_a_closed_one_in_the_block_keeps_the_theme():
+    fonts = _themed_fonts()
+    old = plt.figure()
+
+    with theme.plot_style():
+        number = old.number
+        plt.close(old)
+        fig = plt.figure(number)
+        ax = fig.add_subplot()
+        ax.set_title("title")
+    fig.canvas.draw()
+
+    assert ax.title.get_fontfamily() == list(fonts)
+
+
+def test_a_figure_closed_in_the_block_keeps_the_theme():
+    fonts = _themed_fonts()
+
+    with theme.plot_style():
+        fig, ax = plt.subplots()
+        ax.set_title("title")
+        plt.close(fig)
+    fig.canvas.draw()
+
+    assert ax.title.get_fontfamily() == list(fonts)
+
+
+def test_text_added_after_a_nested_block_keeps_the_theme():
+    fonts = _themed_fonts()
+
+    with theme.plot_style():
+        with theme.plot_style():
+            fig, ax = plt.subplots()
+        text = ax.text(0.5, 0.5, "note")
+    fig.canvas.draw()
+
+    assert text.get_fontfamily() == list(fonts)
+
+
+def test_plot_style_leaves_figures_made_before_the_block_alone():
+    fig, ax = plt.subplots()
+    ax.set_xlabel("x")
+
+    with theme.plot_style():
+        pass
+
+    assert ax.xaxis.label.get_fontfamily() == ["sans-serif"]
+
+
+def test_arviz_plots_made_in_a_plot_style_block_keep_the_theme():
+    import arviz_plots as azp
+    from arviz_base import from_dict
+
+    fonts = _themed_fonts()
+    rng = np.random.default_rng(0)
+    dt = from_dict({"posterior": {"mu": rng.normal(size=(2, 50))}})
+
+    with hssm.plotting.plot_style():
+        azp.plot_dist(dt)
+    fig = plt.gcf()
+    fig.canvas.draw()
+
+    assert to_hex(fig.get_facecolor()) == theme.PAPER
+    assert {tuple(t.get_fontfamily()) for t in _labelled_texts(fig)} == {fonts}
+
+
+def test_wave_colors_spread_evenly_from_dark_to_light():
+    assert theme.wave_colors(1) == [theme.WAVE[0]]
+    assert theme.wave_colors(2) == [theme.WAVE[0], theme.WAVE[-1]]
+    colors = theme.wave_colors(5, theme.LINE_WAVE)
+    assert len(colors) == len(set(colors)) == 5
+    assert (colors[0], colors[-1]) == (theme.LINE_WAVE[0], theme.OBSERVED)
+
+
+def test_wave_colors_repeat_a_single_stop():
+    assert theme.wave_colors(3, ["#480080"]) == ["#480080"] * 3
+
+
+def test_plot_style_keeps_a_font_set_on_purpose():
+    with hssm.plotting.plot_style():
+        fig, ax = plt.subplots()
+        ax.set_title("code", fontfamily="monospace")
+
+    assert ax.title.get_fontfamily() == ["monospace"]
+
+
+def test_line_wave_stops_at_the_lightest_stop_that_reads_as_a_line():
+    assert theme.LINE_WAVE[-1] == theme.OBSERVED
+    assert tuple(theme.LINE_WAVE) == theme.WAVE[: len(theme.LINE_WAVE)]
