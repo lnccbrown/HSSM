@@ -1,0 +1,246 @@
+{
+ "tag": "shift_pooled-Pperson_seed1",
+ "variant": "target",
+ "settings": {
+  "seed": 1,
+  "variant": "target",
+  "lapse": false,
+  "p_outlier": 0.05,
+  "priors": "hddm_mm",
+  "N": 20,
+  "T": 300,
+  "draws": 1000,
+  "tune": 1000,
+  "chains": 4,
+  "backend": "numba",
+  "suffix": ""
+ },
+ "model": {
+  "pooling": "partial",
+  "a_form": "shift_pooled",
+  "P_form": "person",
+  "lapse": false,
+  "priors": "hddm_mm"
+ },
+ "seconds_compile": 50.7,
+ "minutes_sample": 18.34,
+ "truth_summary": {
+  "small_gap_people": [
+   4,
+   11,
+   13,
+   15
+  ],
+  "n_lapses": 0,
+  "n_trials_faster_than_t": 0
+ },
+ "gates": {
+  "divergences": 0,
+  "mean_tree_depth": 5.01825,
+  "mean_leapfrog_steps": 34.876,
+  "group": {
+   "max_rhat": 1.0138611535604547,
+   "min_ess_bulk": 635.4213167999441,
+   "min_ess_tail": 846.8959644451108,
+   "worst": [
+    {
+     "param": "mu_g",
+     "ess_bulk": 635.4213167999441,
+     "ess_tail": 846.8959644451108,
+     "r_hat": 1.0138611535604547
+    },
+    {
+     "param": "tau[1]",
+     "ess_bulk": 728.4372695667776,
+     "ess_tail": 898.793958603776,
+     "r_hat": 1.011332069081556
+    },
+    {
+     "param": "sd_z",
+     "ess_bulk": 929.9183392770269,
+     "ess_tail": 901.6598511381758,
+     "r_hat": 1.0022279774400855
+    }
+   ]
+  },
+  "person": {
+   "min_ess": 1160.5202101337475,
+   "max_rhat": 1.0065011554343486,
+   "frac_rhat_gt_1.02": 0.0,
+   "n_values": 160
+  },
+  "label_flips_a": [],
+  "pass": {
+   "no_divergences": true,
+   "group_rhat<=1.01": false,
+   "group_ess>=1000": false,
+   "person_ess>=400": true,
+   "person_rhat<=1.05": true,
+   "person_frac_rhat>1.02<=5%": true,
+   "no_label_flips_a": true
+  }
+ },
+ "recovery": {
+  "v": {
+   "rmse": 0.19802587840354688,
+   "coverage90": 0.775,
+   "rmse_regime0": 0.14411431413102685,
+   "rmse_regime1": 0.2401240543917589,
+   "gap_rmse_small_gap_people": 0.46428010434623895,
+   "gap_post_mean_small_gap_people": [
+    0.7508934924011332,
+    0.5350671976102742,
+    0.8992175841105465,
+    0.7945713489252079
+   ]
+  },
+  "a": {
+   "rmse": 0.10848027995919902,
+   "coverage90": 0.875,
+   "rmse_regime0": 0.06778602919277961,
+   "rmse_regime1": 0.13762629300510867
+  },
+  "z": {
+   "rmse": 0.02647817457915624,
+   "coverage90": 0.85
+  },
+  "t": {
+   "rmse": 0.027824080280995266,
+   "coverage90": 1.0
+  },
+  "p_stay": {
+   "rmse": 0.03014348449383119,
+   "coverage90": 0.95,
+   "rmse_regime0": 0.039111263919158694,
+   "rmse_regime1": 0.016957840354997974
+  }
+ },
+ "group_recovery": {
+  "mu_v0": {
+   "true": 0.5,
+   "mean": 0.4551,
+   "q05": 0.3522,
+   "q95": 0.5576,
+   "covered": true
+  },
+  "sd_v0": {
+   "true": 0.3,
+   "mean": 0.1989,
+   "q05": 0.1133,
+   "q95": 0.301,
+   "covered": true
+  },
+  "mu_g": {
+   "true": 0.4054651081081644,
+   "mean": 0.2194,
+   "q05": 0.0393,
+   "q95": 0.3988,
+   "covered": false
+  },
+  "sd_g": {
+   "true": 0.3,
+   "mean": 0.4467,
+   "q05": 0.3247,
+   "q95": 0.6,
+   "covered": false
+  },
+  "mu_b": {
+   "true": 0.3364722366212129,
+   "mean": 0.3339,
+   "q05": 0.2804,
+   "q95": 0.3846,
+   "covered": true
+  },
+  "sd_b": {
+   "true": 0.15,
+   "mean": 0.1146,
+   "q05": 0.0772,
+   "q95": 0.1621,
+   "covered": true
+  },
+  "mu_d": {
+   "true": 0.3,
+   "mean": 0.2499,
+   "q05": 0.1713,
+   "q95": 0.3258,
+   "covered": true
+  },
+  "sd_d": {
+   "true": 0.15,
+   "mean": 0.1626,
+   "q05": 0.11,
+   "q95": 0.23,
+   "covered": true
+  },
+  "mu_z": {
+   "true": 0.1,
+   "mean": 0.1068,
+   "q05": 0.0241,
+   "q95": 0.191,
+   "covered": true
+  },
+  "sd_z": {
+   "true": 0.2,
+   "mean": 0.1659,
+   "q05": 0.0931,
+   "q95": 0.2472,
+   "covered": true
+  },
+  "mu_t": {
+   "true": -1.2039728043259361,
+   "mean": -1.2382,
+   "q05": -1.3343,
+   "q95": -1.1478,
+   "covered": true
+  },
+  "sd_t": {
+   "true": 0.2,
+   "mean": 0.2039,
+   "q05": 0.1404,
+   "q95": 0.2878,
+   "covered": true
+  },
+  "m_stay": {
+   "true": [
+    2.2,
+    2.9
+   ],
+   "mean": [
+    1.9423,
+    2.8544
+   ],
+   "q05": [
+    1.678,
+    2.5758
+   ],
+   "q95": [
+    2.2118,
+    3.1385
+   ],
+   "covered": true
+  },
+  "tau": {
+   "true": [
+    0.5,
+    0.5
+   ],
+   "mean": [
+    0.26,
+    0.4945
+   ],
+   "q05": [
+    0.0214,
+    0.173
+   ],
+   "q95": [
+    0.6605,
+    0.8099
+   ],
+   "covered": true
+  }
+ },
+ "t_vs_min_rt": {
+  "max_t_draw_minus_min_rt": -0.03692748489713066,
+  "frac_draws_with_some_rt_below_t": 0.0
+ }
+}
