@@ -1,2 +1,3 @@
 results/*.nc
 __pycache__/
+results/run_all.log
