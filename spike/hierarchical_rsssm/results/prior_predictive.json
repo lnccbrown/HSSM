@@ -1,0 +1,125 @@
+{
+ "settings": {
+  "S": 150,
+  "N": 5,
+  "T": 100
+ },
+ "sets": [
+  {
+   "prior": "hddm_mm",
+   "rt_quantiles_05_25_50_75_95": [
+    0.184,
+    0.442,
+    0.798,
+    1.541,
+    4.44
+   ],
+   "frac_rt_gt_5s": 0.0402,
+   "frac_rt_gt_10s": 0.010506666666666666,
+   "frac_rt_lt_0.15s": 0.02992,
+   "frac_upper": 0.6558666666666667,
+   "t_quantiles_05_50_95": [
+    0.026,
+    0.135,
+    0.743
+   ],
+   "v_gap_quantiles_05_50_95": [
+    0.194,
+    0.901,
+    6.709
+   ],
+   "frac_v_gap_lt_0.3": 0.10666666666666667,
+   "a_ratio_quantiles_05_50_95": [
+    0.347,
+    0.94,
+    2.551
+   ],
+   "stay_quantiles_05_50_95": [
+    0.596,
+    0.91,
+    0.985
+   ],
+   "mean_stay": 0.8679502047505102
+  },
+  {
+   "prior": "hssm_link",
+   "rt_quantiles_05_25_50_75_95": [
+    0.165,
+    0.347,
+    0.617,
+    1.136,
+    2.959
+   ],
+   "frac_rt_gt_5s": 0.017826666666666668,
+   "frac_rt_gt_10s": 0.0032933333333333334,
+   "frac_rt_lt_0.15s": 0.03814666666666667,
+   "frac_upper": 0.6382266666666667,
+   "t_quantiles_05_50_95": [
+    0.029,
+    0.13,
+    0.831
+   ],
+   "v_gap_quantiles_05_50_95": [
+    0.193,
+    0.927,
+    6.859
+   ],
+   "frac_v_gap_lt_0.3": 0.11466666666666667,
+   "a_ratio_quantiles_05_50_95": [
+    0.372,
+    1.06,
+    2.71
+   ],
+   "stay_quantiles_05_50_95": [
+    0.614,
+    0.908,
+    0.983
+   ],
+   "mean_stay": 0.8676057656120936
+  }
+ ],
+ "stay_prior": [
+  {
+   "tau_prior": "HalfNormal(0.25)",
+   "mean_stay": 0.875,
+   "median_stay": 0.909,
+   "q05_q95": [
+    0.648,
+    0.982
+   ],
+   "mean_dwell_at_median": 11.0
+  },
+  {
+   "tau_prior": "HalfNormal(0.5)",
+   "mean_stay": 0.87,
+   "median_stay": 0.909,
+   "q05_q95": [
+    0.617,
+    0.984
+   ],
+   "mean_dwell_at_median": 11.0
+  },
+  {
+   "tau_prior": "HalfNormal(1.0)",
+   "mean_stay": 0.853,
+   "median_stay": 0.91,
+   "q05_q95": [
+    0.509,
+    0.99
+   ],
+   "mean_dwell_at_median": 11.1
+  },
+  {
+   "fixed_m_eta_tau": 0.0,
+   "mean_stay": 0.909
+  },
+  {
+   "fixed_m_eta_tau": 0.5,
+   "mean_stay": 0.901
+  },
+  {
+   "fixed_m_eta_tau": 1.0,
+   "mean_stay": 0.877
+  }
+ ]
+}
