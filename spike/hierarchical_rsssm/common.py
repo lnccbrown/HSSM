@@ -224,7 +224,8 @@ class Variant:
     """Model variant. ``pooling`` 'partial' or 'none' (0.6.0-style no pooling)."""
 
     pooling: str = "partial"
-    a_form: str = "shift_pooled"  # 'shift_pooled' | 'shift_global' | 'independent'
+    # a_form: 'shift_pooled' | 'shift_global' | 'shift_positive' | 'independent'
+    a_form: str = "shift_pooled"
     P_form: str = "person"  # 'person' (logistic-normal) | 'global' (sticky Dirichlet)
     lapse: bool = False
     priors: str = "hddm_mm"
@@ -260,7 +261,7 @@ def build_model(rt, resp, var: Variant):
             v0 = mu_v0 + sd_v0 * e_v0
             v1 = v0 + pt.exp(mu_g + sd_g * e_g)
             # ---- a ----
-            if var.a_form in ("shift_pooled", "shift_global"):
+            if var.a_form in ("shift_pooled", "shift_global", "shift_positive"):
                 mu_b = pm.Normal("mu_b", *pr["mu_a"])
                 sd_b = _spread("sd_b", pr["sd_a"])
                 e_b = pm.Normal("e_b", 0, 1, dims="person")
@@ -270,6 +271,13 @@ def build_model(rt, resp, var: Variant):
                     sd_d = _spread("sd_d", pr["sd_d"])
                     e_d = pm.Normal("e_d", 0, 1, dims="person")
                     d = mu_d + sd_d * e_d
+                elif var.a_form == "shift_positive":
+                    # Same-sign shifts: log-normal magnitudes, pooled. A swapped
+                    # labelling would need d < 0, which this prior rules out.
+                    mu_ld = pm.Normal("mu_ld", -1.5, 1.0)
+                    sd_ld = _spread("sd_ld", 0.5)
+                    e_d = pm.Normal("e_d", 0, 1, dims="person")
+                    d = pt.exp(mu_ld + sd_ld * e_d)
                 else:
                     d = pm.Normal("d_global", *pr["mu_d"])
                 log_a = pt.stack([b - d / 2, b + d / 2], axis=1)
@@ -354,7 +362,7 @@ def initial_points(model, N: int):
     """Small starting spreads (the prototype's lesson) and t starting at 0.025."""
     init: dict[str, Any] = {}
     names = {rv.name for rv in model.free_RVs}
-    for nm in ("sd_v0", "sd_g", "sd_b", "sd_d", "sd_z", "sd_t"):
+    for nm in ("sd_v0", "sd_g", "sd_b", "sd_d", "sd_ld", "sd_z", "sd_t"):
         if nm in names:
             init[nm] = 0.1
     if "sd_a" in names:

@@ -25,6 +25,7 @@ VARIANTS = {
     "indep_a": dict(pooling="partial", a_form="independent", P_form="person"),
     "global_d": dict(pooling="partial", a_form="shift_global", P_form="person"),
     "global_P": dict(pooling="partial", a_form="shift_pooled", P_form="global"),
+    "pos_d": dict(pooling="partial", a_form="shift_positive", P_form="person"),
 }
 
 

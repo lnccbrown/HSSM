@@ -11,7 +11,8 @@ if TYPE_CHECKING:
     from common import Variant
 
 GROUP_VARS = [
-    "mu_v0", "sd_v0", "mu_g", "sd_g", "mu_b", "sd_b", "mu_d", "sd_d", "d_global",
+    "mu_v0", "sd_v0", "mu_g", "sd_g", "mu_b", "sd_b", "mu_d", "sd_d",
+    "mu_ld", "sd_ld", "d_global",
     "mu_a", "sd_a", "mu_z", "sd_z", "mu_t", "sd_t", "m_stay", "tau", "P", "p_outlier",
 ]  # fmt: skip
 PERSON_VARS = ["v", "a", "z", "t", "p_stay"]
