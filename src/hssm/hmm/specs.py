@@ -2,7 +2,7 @@
 
 Each user-facing config field on ``RSSSMConfig`` (transition prior, initial
 distribution, ordering, pooling) is a *typed union of small dataclasses*.  Each
-union ships one or two concrete cases in v1 and leaves room for the deferred
+union ships a few concrete cases and leaves room for the deferred
 v2/v3 variants without ever changing the constructor signature (see the design
 doc, §4.4 and §8).
 
@@ -169,16 +169,18 @@ class StationaryInitialDistribution:
     """Initial-state distribution set to the stationary distribution of ``P``.
 
     ``pi0`` solves ``pi0 P = pi0``: the long-run share of trials in each
-    regime.  It adds no parameters.  A global ``P`` gives one ``pi0``; a
-    per-participant ``P`` of shape ``(N, K, K)`` gives one per participant.
-    The model exposes it as the deterministic ``pi0``.
+    regime.  It adds no parameters.  The model's ``P`` is global, so every
+    participant starts from the same ``pi0``, exposed as the deterministic
+    ``pi0``.  The post-hoc methods (``compute_log_likelihood``,
+    ``infer_regimes``) also take a posterior ``P`` of shape ``(chain, draw,
+    N, K, K)``, and then give each participant the ``pi0`` of their own ``P``.
 
     This assumes each participant's session starts in equilibrium, i.e. that
     the regime chain has already run long enough to forget where it started.
     A warm-up phase breaks that assumption: if early trials favour one regime
     (say, everyone starts attentive), the first trial's regime is not drawn
-    from the stationary distribution.  Use ``"uniform"``, a fixed vector, or an
-    estimable Dirichlet ``pi0`` there instead.
+    from the stationary distribution.  A fixed vector that favours that
+    regime, or an estimable Dirichlet ``pi0``, describes such a start.
     """
 
 
@@ -189,8 +191,29 @@ InitialDistributionSpec = Union[
     StationaryInitialDistribution,
 ]
 
-# The string shorthands `initial_distribution` accepts.
-_INITIAL_DISTRIBUTION_NAMES = ("uniform", "stationary")
+# The string shorthands `initial_distribution` accepts, and the spec each
+# names; `None` also means "uniform".
+_INITIAL_DISTRIBUTION_SHORTHANDS: dict[str, type] = {
+    "uniform": UniformInitialDistribution,
+    "stationary": StationaryInitialDistribution,
+}
+_INITIAL_DISTRIBUTION_SPECS = (
+    UniformInitialDistribution,
+    FixedInitialDistribution,
+    DirichletInitialDistribution,
+    StationaryInitialDistribution,
+)
+
+
+def _initial_distribution_options() -> str:
+    """List what ``initial_distribution`` accepts, for error messages."""
+    names = ", ".join(repr(name) for name in _INITIAL_DISTRIBUTION_SHORTHANDS)
+    specs = ", ".join(f"{cls.__name__}(...)" for cls in _INITIAL_DISTRIBUTION_SPECS)
+    return (
+        f"use one of {names} (None means 'uniform'), a fixed length-K vector, a "
+        "Dirichlet prior dict such as {'name': 'Dirichlet', 'alpha': 1.0}, or a "
+        f"spec: {specs}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -309,36 +332,34 @@ def resolve_initial_distribution(
     or a fixed vector (list / ``np.ndarray``).  Any other string raises
     ``ValueError``.
     """
-    if spec is None or (isinstance(spec, str) and spec == "uniform"):
+    if spec is None:
         return UniformInitialDistribution()
     if isinstance(spec, str):
-        if spec == "stationary":
-            return StationaryInitialDistribution()
+        if spec in _INITIAL_DISTRIBUTION_SHORTHANDS:
+            return _INITIAL_DISTRIBUTION_SHORTHANDS[spec]()
         raise ValueError(
-            f"Unknown initial_distribution {spec!r}; use one of "
-            f"{', '.join(repr(n) for n in _INITIAL_DISTRIBUTION_NAMES)}, a fixed "
-            "vector, a Dirichlet prior dict, or a spec dataclass."
+            f"Unknown initial_distribution {spec!r}; {_initial_distribution_options()}."
         )
-    if isinstance(
-        spec,
-        (
-            UniformInitialDistribution,
-            FixedInitialDistribution,
-            DirichletInitialDistribution,
-            StationaryInitialDistribution,
-        ),
-    ):
+    if isinstance(spec, _INITIAL_DISTRIBUTION_SPECS):
         return spec
-    if isinstance(spec, bmb.Prior):
-        return DirichletInitialDistribution(alpha=_prior_dict_alpha(spec))
-    if isinstance(spec, dict):
+    if isinstance(spec, type) and issubclass(spec, _INITIAL_DISTRIBUTION_SPECS):
+        raise TypeError(
+            f"initial_distribution got the class {spec.__name__}; pass an "
+            f"instance, e.g. {spec.__name__}()."
+        )
+    if isinstance(spec, (bmb.Prior, dict)):
+        name = spec.name if isinstance(spec, bmb.Prior) else spec.get("name")
+        if isinstance(name, str) and name.lower() in _INITIAL_DISTRIBUTION_SHORTHANDS:
+            raise ValueError(
+                f"initial_distribution {name!r} is not a prior; pass the string "
+                f"{name.lower()!r} instead of a prior dict."
+            )
         return DirichletInitialDistribution(alpha=_prior_dict_alpha(spec))
     if isinstance(spec, (list, tuple, np.ndarray)):
         return FixedInitialDistribution(pi0=spec)
     raise TypeError(
-        f"Unsupported initial_distribution input of type {type(spec)!r}. Provide "
-        '"uniform", "stationary", a fixed vector, a Dirichlet prior dict, or a '
-        "spec dataclass."
+        f"Unsupported initial_distribution input of type {type(spec)!r}; "
+        f"{_initial_distribution_options()}."
     )
 
 
