@@ -12,7 +12,8 @@ reconstructs them *after* sampling:
   the sampler graph contributing only the scalar marginal (§3.4).
 
 Both consume the *same* emission and the *same* forward recursion as sampling
-time.  ``build_log_emission`` is recompiled to a NumPy callable via
+time, here in float64 with ``P`` and ``pi0`` floored at 1e-300 (see
+``_log_pi0_for_draw``).  ``build_log_emission`` is recompiled to a NumPy callable via
 ``pytensor.function``, which works uniformly across the analytical, LAN-pytensor,
 and LAN-jax backends (each is an ordinary pytensor graph node).  The forward
 pass is :func:`~hssm.hmm.likelihoods.forward.forward_filter`, the sampler's scan
@@ -51,8 +52,9 @@ if TYPE_CHECKING:
 _logger = logging.getLogger("hssm")
 
 # Posterior draws are filtered in chunks whose emission array, ``(draws, N, T,
-# K)`` float64, holds at most this many values (32 MB), which bounds the
-# memory the batched filter and its outputs take.
+# K)`` float64, holds at most this many values (32 MB).  The filter's working
+# memory is proportional to the chunk: a few times the emission array (its
+# masked copy, the scan's outputs and their stacking), plus the outputs kept.
 _CHUNK_VALUES = 1 << 22
 
 
@@ -343,7 +345,10 @@ def _uniforms_for_draws(
 
     The stream is consumed draw by draw, participant by participant, and from
     each participant's last real trial backwards: the order in which 0.6.0's
-    loop drew them, so a seed gives the regimes it gave.  Padded trials get 0.
+    loop drew them, so a seed almost surely gives the regimes it gave.  (The
+    two filters' regime probabilities agree to rounding, about 1e-14, so a
+    draw differs only if its uniform falls between them.)  Padded trials get
+    0.
     """
     offsets = np.concatenate([[0], np.cumsum(lengths)[:-1]])
     trials = np.arange(n_trials)
@@ -427,7 +432,9 @@ def compute_log_likelihood(model: RSSSM, idata: DataTree) -> DataTree:
     theta)``, the same quantity as ``logZ_t - logZ_{t-1}`` for the running
     log-evidence ``logZ_t``.  By construction the per-participant sum equals
     that participant's marginal, and the grand total equals the scalar marginal
-    the sampler used, so ``arviz.loo`` can consume the result.
+    the sampler used, up to rounding (the terms are computed in float64, so in
+    a float32 model they differ from the sampler's value in its last digits),
+    so ``arviz.loo`` can consume the result.
 
     The ``log_likelihood`` group is laid out over the **real** trials only as a
     single ``__obs__`` axis (participant-major, matching the input row order),
