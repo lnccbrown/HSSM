@@ -1,0 +1,232 @@
+{
+ "tag": "shift_positive-Pperson_seed1",
+ "variant": "pos_d",
+ "settings": {
+  "seed": 1,
+  "variant": "pos_d",
+  "lapse": false,
+  "p_outlier": 0.05,
+  "priors": "hddm_mm",
+  "N": 20,
+  "T": 300,
+  "draws": 1000,
+  "tune": 1000,
+  "chains": 4,
+  "backend": "numba",
+  "suffix": ""
+ },
+ "model": {
+  "pooling": "partial",
+  "a_form": "shift_positive",
+  "P_form": "person",
+  "lapse": false,
+  "priors": "hddm_mm"
+ },
+ "seconds_compile": 27.4,
+ "minutes_sample": 14.03,
+ "truth_summary": {
+  "small_gap_people": [
+   4,
+   11,
+   13,
+   15
+  ],
+  "n_lapses": 0,
+  "n_trials_faster_than_t": 0
+ },
+ "gates": {
+  "divergences": 0,
+  "mean_tree_depth": 5.01425,
+  "mean_leapfrog_steps": 34.536,
+  "group": {
+   "max_rhat": 1.0089137703366553,
+   "min_ess_bulk": 611.2063068393105,
+   "min_ess_tail": 825.6019734515216,
+   "worst": [
+    {
+     "param": "mu_g",
+     "ess_bulk": 611.2063068393105,
+     "ess_tail": 971.556217250902,
+     "r_hat": 1.0033209676923887
+    },
+    {
+     "param": "sd_g",
+     "ess_bulk": 760.5778085142164,
+     "ess_tail": 1101.3157442937322,
+     "r_hat": 1.0021039979810316
+    },
+    {
+     "param": "tau[0]",
+     "ess_bulk": 817.0674647785762,
+     "ess_tail": 1293.2838757144864,
+     "r_hat": 1.0013035438013498
+    }
+   ]
+  },
+  "person": {
+   "min_ess": 1140.8221182530656,
+   "max_rhat": 1.0044489252198516,
+   "frac_rhat_gt_1.02": 0.0,
+   "n_values": 160
+  },
+  "label_flips_a": [],
+  "pass": {
+   "no_divergences": true,
+   "group_rhat<=1.01": true,
+   "group_ess>=1000": false,
+   "person_ess>=400": true,
+   "person_rhat<=1.05": true,
+   "person_frac_rhat>1.02<=5%": true,
+   "no_label_flips_a": true
+  }
+ },
+ "recovery": {
+  "v": {
+   "rmse": 0.2078737937836279,
+   "coverage90": 0.775,
+   "rmse_regime0": 0.14592089765324476,
+   "rmse_regime1": 0.2552060342391375,
+   "gap_rmse_small_gap_people": 0.4885363466735713,
+   "gap_post_mean_small_gap_people": [
+    0.7440559893892139,
+    0.550212756831985,
+    0.9791234875843918,
+    0.7833944469084805
+   ]
+  },
+  "a": {
+   "rmse": 0.11242796629354258,
+   "coverage90": 0.8,
+   "rmse_regime0": 0.06883542180475082,
+   "rmse_regime1": 0.14332403816096564
+  },
+  "z": {
+   "rmse": 0.02745143627254472,
+   "coverage90": 0.85
+  },
+  "t": {
+   "rmse": 0.028161699092247822,
+   "coverage90": 0.95
+  },
+  "p_stay": {
+   "rmse": 0.030270788380405998,
+   "coverage90": 0.95,
+   "rmse_regime0": 0.03896025343428953,
+   "rmse_regime1": 0.017740910649641894
+  }
+ },
+ "group_recovery": {
+  "mu_v0": {
+   "true": 0.5,
+   "mean": 0.4614,
+   "q05": 0.3578,
+   "q95": 0.5684,
+   "covered": true
+  },
+  "sd_v0": {
+   "true": 0.3,
+   "mean": 0.2063,
+   "q05": 0.1264,
+   "q95": 0.3066,
+   "covered": true
+  },
+  "mu_g": {
+   "true": 0.4054651081081644,
+   "mean": 0.2192,
+   "q05": 0.0314,
+   "q95": 0.4,
+   "covered": false
+  },
+  "sd_g": {
+   "true": 0.3,
+   "mean": 0.438,
+   "q05": 0.3138,
+   "q95": 0.5989,
+   "covered": false
+  },
+  "mu_b": {
+   "true": 0.3364722366212129,
+   "mean": 0.3328,
+   "q05": 0.2813,
+   "q95": 0.3823,
+   "covered": true
+  },
+  "sd_b": {
+   "true": 0.15,
+   "mean": 0.117,
+   "q05": 0.0814,
+   "q95": 0.162,
+   "covered": true
+  },
+  "mu_z": {
+   "true": 0.1,
+   "mean": 0.1047,
+   "q05": 0.0177,
+   "q95": 0.1924,
+   "covered": true
+  },
+  "sd_z": {
+   "true": 0.2,
+   "mean": 0.173,
+   "q05": 0.1021,
+   "q95": 0.2595,
+   "covered": true
+  },
+  "mu_t": {
+   "true": -1.2039728043259361,
+   "mean": -1.2366,
+   "q05": -1.3285,
+   "q95": -1.152,
+   "covered": true
+  },
+  "sd_t": {
+   "true": 0.2,
+   "mean": 0.2041,
+   "q05": 0.1384,
+   "q95": 0.288,
+   "covered": true
+  },
+  "m_stay": {
+   "true": [
+    2.2,
+    2.9
+   ],
+   "mean": [
+    1.9503,
+    2.8579
+   ],
+   "q05": [
+    1.686,
+    2.577
+   ],
+   "q95": [
+    2.2199,
+    3.1426
+   ],
+   "covered": true
+  },
+  "tau": {
+   "true": [
+    0.5,
+    0.5
+   ],
+   "mean": [
+    0.2634,
+    0.5025
+   ],
+   "q05": [
+    0.0188,
+    0.1847
+   ],
+   "q95": [
+    0.667,
+    0.8152
+   ],
+   "covered": true
+  }
+ },
+ "t_vs_min_rt": {
+  "max_t_draw_minus_min_rt": -0.04060657346852353,
+  "frac_draws_with_some_rt_below_t": 0.0
+ }
+}
