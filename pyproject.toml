@@ -60,9 +60,11 @@ tracking = ["mlflow>=3.14.0", "pyarrow>=20.0.0"]
 # the first release whose inspection plots use the HSSM design-system theme.
 inspect = ["lanfactory>=0.12.0"]
 # nutpie NUTS sampler: `sampler="nutpie"` (HSSM) / `nuts_sampler="nutpie"` (RSSSM).
-# The minimum is PyMC's own (NUTPIE_MIN_VERSION). With nutpie installed, PyMC runs
-# a `pm.sample()` that leaves `nuts_sampler` unset on nutpie; HSSM.sample and
-# RSSSM.sample always pass their sampler, so their defaults do not change.
+# Both bounds copy PyMC's own `pymc[nutpie]` extra (the minimum is its
+# NUTPIE_MIN_VERSION), so move them when PyMC's move. With nutpie installed, PyMC
+# can run a `pm.sample()` that leaves `nuts_sampler` unset on nutpie (when NUTS
+# samples every variable, `init="auto"` and the linker is Numba or JAX, among
+# other conditions); HSSM.sample and RSSSM.sample always pass their sampler.
 nutpie = ["nutpie>=0.16.10,<1"]
 
 [dependency-groups]
