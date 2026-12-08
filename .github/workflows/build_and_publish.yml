@@ -29,15 +29,20 @@ jobs:
         python-version: ["3.13"]
 
     steps:
-      - name: Checkout repository
+      # Load setup-env from the workflow's own revision: older tags' copies
+      # check out the dispatch ref again, which would move HEAD off the tag.
+      - name: Checkout workflow revision
         uses: actions/checkout@v7
-        with:
-          ref: ${{ env.RELEASE_TAG }}
 
       - name: Setup environment
         uses: ./.github/setup-env
         with:
           python-version: ${{ matrix.python-version }}
+
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Check pyproject version matches the release tag
         run: |
