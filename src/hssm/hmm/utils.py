@@ -1,4 +1,4 @@
-"""Panel-preprocessing utilities for regime-switching SSMs.
+"""Utilities for regime-switching SSMs: panel preprocessing and Markov chains.
 
 Unlike RLSSM (which requires a *balanced* panel), :class:`RSSSM` supports
 unbalanced panels by end-padding every participant to ``T_max`` and carrying an
@@ -6,16 +6,101 @@ emission mask that zeroes the padded steps inside the forward recursion (design
 doc §3.5).  The padded marginal is **exact**: a padded step contributes 0 to
 the emission term while the transition still advances, and because each row of
 ``P`` sums to 1 the running marginal is unchanged.
+
+:func:`stationary_distribution` gives the starting state of
+``initial_distribution="stationary"``.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pytensor.tensor as pt
+from pytensor.graph.basic import Variable
 
 if TYPE_CHECKING:
     import pandas as pd
+
+
+def stationary_distribution(P: Any) -> Any:
+    """Return the stationary distribution of each transition matrix in ``P``.
+
+    ``pi`` solves ``pi P = pi`` with ``sum(pi) = 1``: the long-run share of
+    trials spent in each regime.
+
+    Parameters
+    ----------
+    P
+        Row-stochastic transition matrices of shape ``(..., K, K)``,
+        ``P[..., j, k] = P(k | j)``, as a NumPy array or a PyTensor tensor;
+        leading axes (e.g. participants) are batched over.  For a tensor,
+        ``K`` must be known when the graph is built.  The chain must be
+        irreducible (every regime reachable from every other) for ``pi`` to be
+        unique; positive off-diagonal entries ensure it, as under the
+        Dirichlet transition prior.
+
+    Returns
+    -------
+    np.ndarray or pt.TensorVariable
+        ``pi`` of shape ``(..., K)``, of the same kind as ``P`` (a NumPy
+        array is computed in float64).
+
+    Notes
+    -----
+    Computed by the Grassmann-Taksar-Heyman (GTH) algorithm (Grassmann,
+    Taksar and Heyman, 1985, Operations Research 33(5)): Gaussian
+    elimination that folds the regimes ``K - 1, ..., 1`` one at a time into
+    the regimes below them, then recovers each regime's share by back
+    substitution.  It adds, multiplies and divides non-negative numbers only,
+    so nothing cancels and every entry of ``pi`` keeps close to full relative
+    precision however close the stay probabilities are to 1.  Solving
+    ``(P^T - I) pi = 0`` with one equation replaced by ``sum(pi) = 1`` instead
+    forms ``1 - P_kk`` and loses about ``-log10(1 - P_kk)`` digits: at stay
+    probabilities of ``1 - 1e-12`` its relative error is of order ``1e-4``.
+
+    The diagonal of ``P`` is never read, since a row's stay probability is 1
+    minus its switch probabilities.  Every step is a slice, a sum, a product
+    or a quotient, so the result is differentiable and compiles on every
+    PyTensor backend (C, Numba, JAX).  At ``K = 2`` it is ``pi = (P_10,
+    P_01) / (P_01 + P_10)``, i.e. ``(1 - P_11, 1 - P_00) / (2 - P_00 - P_11)``.
+    """
+    symbolic = isinstance(P, Variable)
+    if symbolic:
+        P = pt.as_tensor_variable(P)
+        shape = P.type.shape  # static; None where unknown
+    else:
+        P = np.asarray(P, dtype=float)
+        shape = P.shape
+    if len(shape) < 2 or shape[-1] is None or shape[-2] != shape[-1]:
+        raise ValueError(
+            "`P` must have shape (..., K, K), with K known when the graph is "
+            f"built; got shape {shape}."
+        )
+    K = int(shape[-1])
+
+    # Elimination.  On entering step n, `A` is the chain watched only while it
+    # is in regimes 0..n (the regimes above n are folded in): A[i, j] is the
+    # rate of moving i -> j, directly or through them.  Folding n in turns
+    # each move i -> n into a move to the regime j < n that n leaves for
+    # next, which n picks with probability A[n, j] / leave.
+    # `ratios[n][..., i]` is A[i, n] / leave.
+    A = P
+    ratios: dict[int, Any] = {}
+    for n in range(K - 1, 0, -1):
+        leave = A[..., n, :n].sum(axis=-1)
+        ratios[n] = A[..., :n, n] / leave[..., None]
+        A = A[..., :n, :n] + ratios[n][..., :, None] * A[..., n, None, :n]
+
+    # Back substitution of pi_n / pi_0 = sum_{i < n} (pi_i / pi_0) ratios[n][i].
+    weights = [pt.ones_like(P[..., 0, 0]) if symbolic else np.ones(P.shape[:-2])]
+    for n in range(1, K):
+        w_n = ratios[n][..., 0]  # pi_0 / pi_0 = 1
+        for i in range(1, n):
+            w_n = w_n + weights[i] * ratios[n][..., i]
+        weights.append(w_n)
+    w = pt.stack(weights, axis=-1) if symbolic else np.stack(weights, axis=-1)
+    return w / w.sum(axis=-1, keepdims=True)
 
 
 def pad_and_align_to_T_max(
