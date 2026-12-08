@@ -7,7 +7,7 @@ prior.  They cover the analytical DDM and a LAN on ``backend="pytensor"`` on
 nutpie's default Numba backend, and a LAN on ``backend="jax"`` on nutpie's JAX
 backend (``backend="jax"`` in ``sample()``), where the gradient is checked too.
 On nutpie's Numba backend the JAX LAN op runs in Numba's object mode, as it does
-under PyMC's own NUTS: it works, but slowly.
+under PyMC's own NUTS: it works, but slowly (checked by hand; not tested here).
 
 The slow tests fit the tutorial model under nutpie and numpyro and compare the
 posteriors within Monte Carlo error.
@@ -26,6 +26,7 @@ import re
 import arviz as az
 import jax
 import numpy as np
+import nutpie
 import pandas as pd
 import pytensor
 import pytest
@@ -188,15 +189,28 @@ def test_nutpie_lan_pytensor(small_single_participant, local_lan_networks):
 
 
 def test_nutpie_lan_jax_on_nutpies_jax_backend(
-    small_single_participant, local_lan_networks
+    small_single_participant, local_lan_networks, monkeypatch
 ):
     """A LAN on ``backend="jax"`` runs under nutpie's JAX backend.
 
     Its op registers only a JAX implementation, so ``backend="jax"`` in
     ``sample()`` keeps the whole graph, forward scan included, in JAX.  The
     logp and gradient nutpie records there match PyMC's own, which runs the same
-    op in Numba's object mode.
+    op in Numba's object mode.  They would match on nutpie's Numba backend too,
+    so the test also checks which backend PyMC asked nutpie to compile with.
+
+    The same LAN on nutpie's default Numba backend (no ``backend="jax"``) is not
+    tested here: its object-mode compile would add about half a minute.
     """
+    compile_pymc_model = nutpie.compile_pymc_model
+    backends = []
+
+    def _record_backend(*args, **kwargs):
+        backends.append(kwargs.get("backend"))
+        return compile_pymc_model(*args, **kwargs)
+
+    monkeypatch.setattr(nutpie, "compile_pymc_model", _record_backend)
+
     model = RSSSM(
         data=small_single_participant,
         model="ddm",
@@ -206,6 +220,7 @@ def test_nutpie_lan_jax_on_nutpies_jax_backend(
         backend="jax",
     )
     idata = _sample_with_nutpie(model, backend="jax")
+    assert backends == ["jax"]
     _assert_draws_valid(model, idata)
     _assert_recorded_logp_matches_pymc(model, idata, gradient=True)
 
