@@ -2,22 +2,29 @@
 
 Simulates the recovery population of ``hssm.hmm._recovery`` (20 people, 300
 trials, 2 regimes by default), fits ``hssm.RSSSM`` with ``v`` and ``a`` switching,
-computes the gate numbers of ``design/hssm_hmm.md`` §11.3 and writes one JSON
-report per seed. Each report also holds one call of ``infer_regimes`` (regime
-recovery against the true regimes) and one of ``compute_log_likelihood`` (on a
-thinned posterior, with ``arviz.loo``).
+computes the per-seed gate numbers of ``design/hssm_hmm.md`` §11.3 and writes
+one JSON report per seed. Each report also holds ``infer_regimes`` run on each
+chain (the regime paths the label-flip gate judges) and one call of
+``compute_log_likelihood`` (on a thinned posterior, with ``arviz.loo``).
 
-The no-pooling baseline (today's ``pooling="none"`` and default sampler)::
+The no-pooling baseline (today's ``pooling="none"`` and default sampler, on the
+default population; Gate 1)::
 
-    uv run python scripts/rsssm_recovery.py --pooling none --seeds 1 2 3
+    uv run python scripts/rsssm_recovery.py --pooling none --seeds 1 2 3 \
+        --save-posterior
 
 Full pooling is judged only on a population where everyone is the same::
 
     uv run python scripts/rsssm_recovery.py --pooling full --population identical
 
-Print the gate table of a set of reports as Markdown::
+Judge a set of reports (recovery over the seeds) and print the tables as
+Markdown, optionally against baseline reports on the same data and seeds::
 
     uv run python scripts/rsssm_recovery.py --summarize rsssm_recovery/*.json
+
+Rebuild the reports of saved fits (``--save-posterior``) without refitting::
+
+    uv run python scripts/rsssm_recovery.py --recompute rsssm_recovery/*.json
 
 Not part of the CI suite: a target-size fit takes about 15-30 min on 4 CPUs.
 The pytest slow tests fit the same population at a small size
@@ -60,6 +67,7 @@ from hssm.hmm._recovery import (
     TARGET_SIZE,
     RecoveryPopulation,
     gate_report,
+    pooled_recovery_gate,
     simulate_rsssm_population,
 )
 
@@ -115,17 +123,26 @@ def _nodes(pooling: str) -> tuple[list[str], list[str]]:
     return ["v", "a", "z", "t", "P"], []
 
 
-def _regime_recovery(model, truth, n_draws: int, seed: int) -> dict[str, Any]:
-    """Run ``infer_regimes`` once and score it against the true regimes."""
-    t0 = time.time()
-    reg = model.infer_regimes(n_draws=n_draws, seed=seed)
-    seconds = time.time() - t0
-    freq = np.asarray(reg["posterior_regimes"]["regime_sample_frequency"].values)
-    true = truth.regimes  # (N, T); a balanced panel, so no padded trials
-    accuracy = (freq.argmax(axis=-1) == true).mean(axis=1)
-    p_true = np.take_along_axis(freq, true[..., None], axis=-1)[..., 0]
+def _chain_regime_probs(model, idata, n_draws: int, seed: int) -> np.ndarray:
+    """Run ``infer_regimes`` on each chain; return P(regime 1), ``(C, N, T)``."""
+    import xarray as xr
+
+    post = idata["posterior"].to_dataset()
+    probs = []
+    for c in range(post.sizes["chain"]):
+        one = xr.DataTree.from_dict({"posterior": post.isel(chain=[c])})
+        reg = model.infer_regimes(one, n_draws=n_draws, seed=seed * 100 + c)
+        freq = reg["posterior_regimes"]["regime_sample_frequency"].values
+        probs.append(np.asarray(freq)[..., 1])
+    return np.stack(probs)
+
+
+def _regime_recovery(probs: np.ndarray, truth, seconds: float) -> dict[str, Any]:
+    """Summarise the regime paths, all chains together."""
+    p1 = probs.mean(axis=0)  # (N, T)
+    accuracy = ((p1 > 0.5) == truth.regimes.astype(bool)).mean(axis=1)
+    p_true = np.where(truth.regimes == 1, p1, 1.0 - p1)
     return {
-        "n_draws": n_draws,
         "seconds": round(seconds, 1),
         "map_accuracy_mean": float(accuracy.mean()),
         "map_accuracy_min": float(accuracy.min()),
@@ -189,82 +206,76 @@ def _t_against_fastest_rt(idata, data, n_participants: int) -> dict[str, float]:
 
 def _population(args: argparse.Namespace) -> RecoveryPopulation:
     """Return the simulated population the arguments ask for."""
+    common = {"stay_logit_sd": args.stay_logit_sd, "p_outlier": args.p_outlier}
+    if getattr(args, "n_small_gap", None) is not None:
+        common["n_small_gap"] = args.n_small_gap
     if args.population == "identical":
         return RecoveryPopulation.identical(p_outlier=args.p_outlier)
-    return RecoveryPopulation(
-        stay_logit_sd=args.stay_logit_sd,
-        negative_shift_fraction=args.negative_shift_fraction,
-        p_outlier=args.p_outlier,
-    )
+    if args.population == "mixed-sign":
+        return RecoveryPopulation.mixed_sign(**common)
+    return RecoveryPopulation(**common)  # "default" ("target" in older reports)
 
 
-def _judge(idata, truth, population, pooling, baseline, seed) -> dict[str, Any]:
-    """Return the gate report of one fit.
-
-    P(stay) has a coverage gate only when the true P is global; otherwise a
-    model with one global P is judged on it by RMSE only.
-    """
-    group_vars, person_vars = _nodes(pooling)
-    global_p_truth = population.stay_logit_sd == 0
-    baseline_rmse = None
-    if baseline is not None:
-        base = json.loads(Path(str(baseline).format(seed=seed)).read_text())
-        baseline_rmse = {k: v["rmse"] for k, v in base["report"]["recovery"].items()}
-    return gate_report(
+def _judge(model, idata, truth, args, seed) -> tuple[dict, dict, list]:
+    """Return the gate report, the regime recovery and the regime paths."""
+    t0 = time.time()
+    probs = _chain_regime_probs(model, idata, args.regime_draws, seed)
+    regime = _regime_recovery(probs, truth, time.time() - t0)
+    group_vars, person_vars = _nodes(args.pooling)
+    report = gate_report(
         idata,
         truth,
         group_vars=group_vars,
         person_vars=person_vars,
-        coverage_blocks=["v", "a", "z", "t"] + (["p_stay"] if global_p_truth else []),
-        rmse_only_blocks=[] if global_p_truth else ["p_stay"],
-        baseline_rmse=baseline_rmse,
+        regime_probs=probs,
+    )
+    return report, regime, probs.round(3).tolist()
+
+
+def _model(data, pooling):
+    from hssm import RSSSM
+
+    return RSSSM(
+        data=data, model="ddm", K=2, switching_params=SWITCHING_PARAMS, pooling=pooling
     )
 
 
 def recompute(paths: list[Path]) -> None:
-    """Recompute the gate reports of saved fits without refitting.
+    """Rebuild the gate reports of saved fits without refitting.
 
     Each report's posterior must have been saved next to it
     (``--save-posterior``, ``<tag>.nc``); the data are simulated again from
-    the report's settings, which gives the same data.
+    the report's settings, which gives the same data. The fit's own numbers
+    (timings, per-trial log-likelihood) are kept.
     """
     import xarray as xr
 
     for path in paths:
         out = json.loads(path.read_text())
         args = argparse.Namespace(**out["settings"])
-        population = _population(args)
-        _, truth = simulate_rsssm_population(
-            out["seed"], args.n_participants, args.n_trials, population
+        args.regime_draws = getattr(args, "regime_draws", 200)
+        data, truth = simulate_rsssm_population(
+            out["seed"], args.n_participants, args.n_trials, _population(args)
         )
         idata = xr.open_datatree(path.parent / f"{out['tag']}.nc")
-        out["report"] = _judge(
-            idata, truth, population, args.pooling, args.baseline, out["seed"]
-        )
+        model = _model(data, args.pooling)
+        report, regime, probs = _judge(model, idata, truth, args, out["seed"])
+        out.update(report=report, regime_recovery=regime, regime_probs=probs)
         out["report_recomputed_with"] = _versions()
         path.write_text(json.dumps(out, indent=1, default=_json_default) + "\n")
         print(f"[{out['tag']}] recomputed {path}", flush=True)
 
 
-def run_seed(args: argparse.Namespace, seed: int) -> dict[str, Any]:
-    """Simulate, fit, judge and report one seed."""
-    from hssm import RSSSM
-
-    population = _population(args)
+def run_seed(args: argparse.Namespace, seed: int) -> Path:
+    """Simulate, fit, judge and report one seed; return the report's path."""
     data, truth = simulate_rsssm_population(
-        seed, args.n_participants, args.n_trials, population
+        seed, args.n_participants, args.n_trials, _population(args)
     )
     tag = f"{args.pooling}_{args.population}_seed{seed}{args.suffix}"
     print(f"[{tag}] N={args.n_participants} T={args.n_trials}", flush=True)
 
     t0 = time.time()
-    model = RSSSM(
-        data=data,
-        model="ddm",
-        K=2,
-        switching_params=SWITCHING_PARAMS,
-        pooling=args.pooling,
-    )
+    model = _model(data, args.pooling)
     seconds_build = time.time() - t0
     t0 = time.time()
     idata = model.sample(
@@ -279,7 +290,8 @@ def run_seed(args: argparse.Namespace, seed: int) -> dict[str, Any]:
     if args.save_posterior:
         idata.to_netcdf(str(args.out / f"{tag}.nc"))
 
-    report = _judge(idata, truth, population, args.pooling, args.baseline, seed)
+    report, regime, probs = _judge(model, idata, truth, args, seed)
+    rt = data["rt"].to_numpy().reshape(truth.regimes.shape)
     out: dict[str, Any] = {
         "tag": tag,
         "seed": seed,
@@ -297,24 +309,17 @@ def run_seed(args: argparse.Namespace, seed: int) -> dict[str, Any]:
         "versions": _versions(),
         "seconds_build": round(seconds_build, 1),
         "minutes_sample_with_compile": round(minutes_sample, 2),
-        "truth": {k: v for k, v in truth.to_dict().items() if k not in ("regimes",)},
+        "truth": {k: v for k, v in truth.to_dict().items() if k != "regimes"},
         "data": {
-            "n_trials_faster_than_t": int(
-                (
-                    data["rt"].to_numpy().reshape(truth.regimes.shape)
-                    < truth.t[:, None]
-                ).sum()
-            ),
-            "regime_occupancy": [
-                float((truth.regimes == k).mean()) for k in range(model.K)
-            ],
+            "n_trials_faster_than_t": int((rt < truth.t[:, None]).sum()),
+            "regime_occupancy": [float((truth.regimes == k).mean()) for k in (0, 1)],
         },
         "report": report,
         "t_vs_fastest_rt": _t_against_fastest_rt(idata, data, args.n_participants),
+        "regime_recovery": regime,
+        "regime_probs": probs,
+        "log_likelihood": _loglik_and_loo(model, idata, args.loglik_draws),
     }
-    out["regime_recovery"] = _regime_recovery(model, truth, args.regime_draws, seed)
-    out["log_likelihood"] = _loglik_and_loo(model, idata, args.loglik_draws)
-
     path = args.out / f"rsssm_recovery_{tag}.json"
     path.write_text(json.dumps(out, indent=1, default=_json_default) + "\n")
     g = report["gates"]
@@ -324,7 +329,7 @@ def run_seed(args: argparse.Namespace, seed: int) -> dict[str, Any]:
         flush=True,
     )
     print(f"[{tag}] wrote {path}", flush=True)
-    return out
+    return path
 
 
 def _fmt(x: Any, nd: int = 3) -> str:
@@ -339,32 +344,32 @@ def _row(cells: list[str]) -> str:
     return "| " + " | ".join(cells) + " |"
 
 
-def _cov(rec: dict, name: str, key: str = "n_covered") -> str:
-    if name not in rec:
-        return "–"
-    b = rec[name]
-    return f"{b[key]}/{b['n_values']} ({100 * b[key] / b['n_values']:.1f}%)"
+def _people(people: list[int]) -> str:
+    return ", ".join(map(str, people)) or "none"
 
 
-def _flips(rep: dict, name: str) -> tuple[str, str]:
-    """Flips of ``name`` between chains and against the truth, as text."""
-    sh = rep.get("shifts", {}).get(name)
-    if sh is None:
-        return "–", "–"
-    between = ", ".join(map(str, sh["flips_between_chains"])) or "none"
-    against = ", ".join(map(str, sh["against_truth"]["flipped"])) or "none"
-    return between, against
+def summarize(paths: list[Path], baseline_paths: list[Path] | None = None) -> str:
+    """Return Gate 1's verdict and tables for a set of reports (one per seed).
 
-
-def summarize(paths: list[Path]) -> str:
-    """Return the gate, flip and recovery tables of a set of reports.
-
-    Besides one row per seed, coverage is pooled over the seeds (counts
-    summed) and RMSE averaged over them.
+    The run, group, person and flip gates must pass on every seed; recovery
+    is judged over the seeds (:func:`pooled_recovery_gate`).
     """
     reps = [json.loads(p.read_text()) for p in sorted(paths)]
-    blocks = ("v", "a", "z", "t", "p_stay")
+    bases = (
+        [json.loads(p.read_text())["report"] for p in sorted(baseline_paths)]
+        if baseline_paths
+        else None
+    )
+    pooled = pooled_recovery_gate(
+        [r["report"] for r in reps], blocks=("v", "a", "z", "t"), baselines=bases
+    )
+    seeds_pass = all(r["report"]["pass"] for r in reps)
     lines = [
+        f"Gate: {'pass' if seeds_pass and pooled['pass'] else 'FAIL'} "
+        f"(per-seed gates {'pass' if seeds_pass else 'fail'} on "
+        f"{sum(r['report']['pass'] for r in reps)} of {len(reps)} seeds; recovery "
+        f"over the seeds {'passes' if pooled['pass'] else 'fails'})",
+        "",
         _row(
             [
                 "seed",
@@ -375,20 +380,18 @@ def summarize(paths: list[Path]) -> str:
                 "person ESS min, bulk / tail",
                 "person R-hat max",
                 "person values > 1.02",
-                "coverage v",
-                "coverage a",
-                "coverage z",
-                "coverage t",
-                "gates (current §11.3)",
+                "flips (balanced accuracy < 0.4)",
+                "per-seed gates",
             ]
         ),
-        "| --- " * 13 + "|",
+        "| --- " * 10 + "|",
     ]
     for r in reps:
         rep = r["report"]
-        conv, rec, gates = rep["convergence"], rep["recovery"], rep["gates"]
+        conv, gates = rep["convergence"], rep["gates"]
         grp, per = conv["group"] or {}, conv["person"] or {}
         failed = [k for k, v in gates.items() if v["pass"] is False]
+        paths_ = rep.get("regime_paths") or {}
         lines.append(
             _row(
                 [
@@ -402,52 +405,45 @@ def summarize(paths: list[Path]) -> str:
                     f"{_fmt(per.get('min_ess_tail'), 0)}",
                     _fmt(per.get("max_rhat")),
                     f"{100 * per['frac_rhat_above_1.02']:.1f}%" if per else "–",
-                    *(_cov(rec, b) for b in ("v", "a", "z", "t")),
+                    _people(paths_.get("flipped", [])) if paths_ else "–",
                     "pass" if rep["pass"] else "fail: " + ", ".join(failed),
                 ]
             )
         )
-    if len(reps) > 1:
-        pooled = []
-        for b in ("v", "a", "z", "t"):
-            got = [
-                r["report"]["recovery"][b] for r in reps if b in r["report"]["recovery"]
+
+    lines += [
+        "",
+        _row(
+            [
+                "block",
+                *(f"seed {r['seed']}" for r in reps),
+                "over the seeds",
+                "threshold",
+                "coverage",
+                *(f"RMSE seed {r['seed']}" for r in reps),
+                "RMSE mean",
+                *(["RMSE ratio, geometric mean"] if bases else []),
             ]
-            n_cov = sum(g["n_covered"] for g in got)
-            n_val = sum(g["n_values"] for g in got)
-            pooled.append(
-                f"{n_cov}/{n_val} ({100 * n_cov / n_val:.1f}%)" if n_val else "–"
-            )
-        convs = [r["report"]["convergence"] for r in reps]
-        grps = [c["group"] for c in convs if c["group"]]
-        pers = [c["person"] for c in convs if c["person"]]
+        ),
+        "| --- " * (2 * len(reps) + 5 + (1 if bases else 0)) + "|",
+    ]
+    for name, b in pooled["blocks"].items():
         lines.append(
             _row(
                 [
-                    "all (pooled)",
-                    _fmt(sum(r["minutes_sample_with_compile"] for r in reps), 1),
-                    str(sum(c["divergences"] for c in convs)),
-                    _fmt(max(g["max_rhat"] for g in grps)) if grps else "–",
+                    name if b["gated"] else f"{name} (not gated)",
+                    *b["per_seed"],
+                    f"{b['n_covered']}/{b['n_values']} "
+                    f"({100 * b['n_covered'] / b['n_values']:.1f}%)",
+                    str(b.get("threshold", "–")),
                     (
-                        f"{min(g['min_ess_bulk'] for g in grps):.0f} / "
-                        f"{min(g['min_ess_tail'] for g in grps):.0f}"
-                        if grps
-                        else "–"
+                        ("pass" if b["coverage_pass"] else "fail")
+                        if b["gated"]
+                        else "reported"
                     ),
-                    (
-                        f"{min(p['min_ess_bulk'] for p in pers):.0f} / "
-                        f"{min(p['min_ess_tail'] for p in pers):.0f}"
-                        if pers
-                        else "–"
-                    ),
-                    _fmt(max(p["max_rhat"] for p in pers)) if pers else "–",
-                    (
-                        f"{100 * max(p['frac_rhat_above_1.02'] for p in pers):.1f}%"
-                        if pers
-                        else "–"
-                    ),
-                    *pooled,
-                    "",
+                    *(_fmt(x) for x in b["rmse_per_seed"]),
+                    _fmt(b["rmse_mean"]),
+                    *([_fmt(b.get("rmse_ratio_geomean"))] if bases else []),
                 ]
             )
         )
@@ -457,98 +453,56 @@ def summarize(paths: list[Path]) -> str:
         _row(
             [
                 "seed",
-                "a: flips between chains",
-                "a: flips against the truth",
-                "v: flips between chains",
-                "v: flips against the truth",
-                "FFBS MAP accuracy < 50%",
-                "FFBS MAP accuracy, mean (min)",
+                "regime path: flipped (chain: people)",
+                "a: chains disagree",
+                "a: sign against the truth",
+                "v: chains disagree",
+                "v: sign against the truth",
+                "small-gap people",
             ]
         ),
         "| --- " * 7 + "|",
     ]
     for r in reps:
         rep = r["report"]
-        reg = r.get("regime_recovery", {})
-        acc = reg.get("map_accuracy_per_person", [])
-        low = [str(n) for n, x in enumerate(acc) if x < 0.5]
-        lines.append(
-            _row(
+        paths_ = rep.get("regime_paths") or {}
+        per_chain = paths_.get("per_chain", [])
+        by_chain = "; ".join(f"{c}: {_people(p)}" for c, p in enumerate(per_chain) if p)
+        cells = [str(r["seed"]), by_chain or "none"]
+        for name in ("a", "v"):
+            sh = rep.get("shifts", {}).get(name)
+            cells += (
                 [
-                    str(r["seed"]),
-                    *_flips(rep, "a"),
-                    *_flips(rep, "v"),
-                    ", ".join(low) or "none",
-                    f"{_fmt(reg.get('map_accuracy_mean'))} "
-                    f"({_fmt(reg.get('map_accuracy_min'))})",
+                    _people(sh["flips_between_chains"]),
+                    _people(sh["against_truth"]["flipped"]),
                 ]
+                if sh
+                else ["–", "–"]
             )
-        )
-
-    lines += [
-        "",
-        _row(
-            [
-                "seed",
-                "RMSE v",
-                "RMSE a",
-                "RMSE z",
-                "RMSE t",
-                "RMSE P(stay)",
-                "v gap RMSE, small-gap people",
-                "99% coverage v / a / z / t",
-                "elpd_loo (thinned)",
-            ]
-        ),
-        "| --- " * 9 + "|",
-    ]
-    for r in reps:
-        rec = r["report"]["recovery"]
-        small = rec.get("v", {}).get("small_gap_people")
-        ll = r.get("log_likelihood", {})
-        cov99 = " / ".join(
-            f"{rec[b]['n_covered_99']}/{rec[b]['n_values']}"
-            if b in rec and "n_covered_99" in rec[b]
-            else "–"
-            for b in ("v", "a", "z", "t")
-        )
-        lines.append(
-            _row(
-                [
-                    str(r["seed"]),
-                    *(_fmt(rec[b]["rmse"]) if b in rec else "–" for b in blocks),
-                    _fmt(small["gap_rmse"]) if small else "–",
-                    cov99,
-                    _fmt(ll.get("elpd_loo"), 1),
-                ]
-            )
-        )
-    if len(reps) > 1:
-        means = []
-        for b in blocks:
-            vals = [
-                r["report"]["recovery"][b]["rmse"]
-                for r in reps
-                if b in r["report"]["recovery"]
-            ]
-            means.append(_fmt(float(np.mean(vals))) if vals else "–")
-        smalls = [
-            r["report"]["recovery"]["v"]["small_gap_people"]["gap_rmse"]
-            for r in reps
-            if "small_gap_people" in r["report"]["recovery"].get("v", {})
-        ]
-        lines.append(
-            _row(
-                [
-                    "mean over seeds",
-                    *means,
-                    _fmt(float(np.mean(smalls))) if smalls else "–",
-                    "",
-                    "",
-                ]
-            )
-        )
+        cells.append(_people(r["truth"]["small_gap_people"]))
+        lines.append(_row(cells))
     lines += ["", f"Thresholds: {json.dumps(GATE_THRESHOLDS)}"]
+    return "\n".join(lines)
+
+
+def balanced_accuracy_table(paths: list[Path]) -> str:
+    """Return every person's per-chain balanced accuracy, one row per person."""
+    reps = [json.loads(p.read_text()) for p in sorted(paths)]
+    n_chains = len(reps[0]["report"]["regime_paths"]["balanced_accuracy"])
+    header = ["person"]
+    for r in reps:
+        header += [f"seed {r['seed']} c{c}" for c in range(n_chains)]
+    lines = [_row(header), "| --- " * len(header) + "|"]
+    n_people = len(reps[0]["report"]["regime_paths"]["balanced_accuracy"][0])
+    for n in range(n_people):
+        cells = [str(n)]
+        for r in reps:
+            small = n in r["truth"]["small_gap_people"]
+            for acc in r["report"]["regime_paths"]["balanced_accuracy"]:
+                x = f"{acc[n]:.2f}" + ("*" if small else "")
+                cells.append(f"**{x}**" if acc[n] < 0.4 else x)
+        lines.append(_row(cells))
+    lines += ["", "\\* small-gap person; bold: below 0.4 (flipped in that chain)."]
     return "\n".join(lines)
 
 
@@ -559,12 +513,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--pooling", choices=["none", "full"], default="none")
     ap.add_argument(
         "--population",
-        choices=["target", "identical"],
-        default="target",
-        help="'identical': everyone the same (all spreads 0), for full pooling.",
+        choices=["default", "identical", "mixed-sign"],
+        default="default",
+        help="'identical': everyone the same (all spreads 0), for full pooling; "
+        "'mixed-sign': a's shift d ~ N(0.15, 0.3).",
     )
     ap.add_argument("--stay-logit-sd", type=float, default=0.5)
-    ap.add_argument("--negative-shift-fraction", type=float, default=0.0)
+    ap.add_argument("--n-small-gap", type=int, default=None)
     ap.add_argument("--p-outlier", type=float, default=0.0)
     ap.add_argument("--n-participants", type=int, default=TARGET_SIZE["n_participants"])
     ap.add_argument("--n-trials", type=int, default=TARGET_SIZE["n_trials"])
@@ -572,14 +527,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--draws", type=int, default=TARGET_SAMPLING["draws"])
     ap.add_argument("--tune", type=int, default=TARGET_SAMPLING["tune"])
     ap.add_argument("--sampler-seed-offset", type=int, default=1000)
-    ap.add_argument("--regime-draws", type=int, default=200)
-    ap.add_argument("--loglik-draws", type=int, default=100)
     ap.add_argument(
-        "--baseline",
-        default=None,
-        help="Report of the baseline fit, with {seed} for the seed; adds the "
-        "RMSE gates (each block no worse than the baseline).",
+        "--regime-draws",
+        type=int,
+        default=200,
+        help="Posterior draws per chain for the regime paths (infer_regimes).",
     )
+    ap.add_argument("--loglik-draws", type=int, default=100)
     ap.add_argument("--out", type=Path, default=Path("rsssm_recovery"))
     ap.add_argument("--suffix", default="")
     ap.add_argument("--save-posterior", action="store_true")
@@ -588,15 +542,29 @@ def main(argv: list[str] | None = None) -> None:
         type=Path,
         nargs="+",
         default=None,
-        help="Print the gate table of these JSON reports and exit.",
+        help="Judge these JSON reports (one per seed), print the tables and exit.",
+    )
+    ap.add_argument(
+        "--baseline",
+        type=Path,
+        nargs="+",
+        default=None,
+        help="With --summarize: the baseline's reports on the same data and "
+        "seeds, for the RMSE-ratio gate.",
+    )
+    ap.add_argument(
+        "--balanced-accuracy",
+        action="store_true",
+        help="With --summarize: also print every person's per-chain balanced "
+        "accuracy of the regime path.",
     )
     ap.add_argument(
         "--recompute",
         type=Path,
         nargs="+",
         default=None,
-        help="Recompute the gate reports of these JSON reports from their saved "
-        "posteriors (no refit) and exit.",
+        help="Rebuild these JSON reports from their saved posteriors (no refit) "
+        "and exit.",
     )
     args = ap.parse_args(argv)
 
@@ -604,16 +572,13 @@ def main(argv: list[str] | None = None) -> None:
         recompute(args.recompute)
         return
     if args.summarize:
-        print(summarize(args.summarize))
+        print(summarize(args.summarize, args.baseline))
+        if args.balanced_accuracy:
+            print()
+            print(balanced_accuracy_table(args.summarize))
         return
     args.out.mkdir(parents=True, exist_ok=True)
-    paths = []
-    for seed in args.seeds:
-        run_seed(args, seed)
-        paths.append(
-            args.out / f"rsssm_recovery_{args.pooling}_{args.population}"
-            f"_seed{seed}{args.suffix}.json"
-        )
+    paths = [run_seed(args, seed) for seed in args.seeds]
     print(summarize(paths))
 
 
