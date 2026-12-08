@@ -11,7 +11,7 @@ Parity is checked against HSSM 0.6.0's code, vendored in ``reference_v060``:
 - distinct per-participant matrices give what one 0.6.0 run per participant
   gives;
 - the batched per-trial log-likelihood and FFBS give 0.6.0's NumPy results
-  (the same regimes for a seed).
+  (the same regimes for a seed), on the Python VM and, in one case, compiled.
 """
 
 from __future__ import annotations
@@ -176,14 +176,17 @@ def _value_and_grads(marginal, wrt):
     return [marginal, *pytensor.grad(marginal, wrt)]
 
 
-@_PRECISIONS
-def test_global_P_as_1KK_is_bit_identical_to_v060(float_x):
+def test_global_P_as_1KK_is_bit_identical_to_v060():
     """The forward pass with P as (1, K, K) is 0.6.0's, value and gradient.
 
-    Both are compiled in PyTensor's own mode, the one the PyMC sampler uses.
+    Both are compiled in PyTensor's default mode, the one PyMC's own NUTS runs.
     The gradient is taken with respect to the emission, P and pi0 (through
-    their logs, as the model does).
+    their logs, as the model does).  Checked in float32, where a reordered
+    gradient sum shows in the last bit; each compiled case costs about a
+    minute, and the model-level test below covers the model's (K, K) P in both
+    precisions.
     """
+    float_x = "float32"
     rng = np.random.default_rng(1)
     N, T = 3, 40
     log_em = pt.tensor("log_em", shape=(N, T, K), dtype=float_x)
@@ -300,7 +303,10 @@ def test_per_person_P_matches_per_person_runs():
     """With (N, K, K) P and (N, K) pi0, each participant gets their own run.
 
     The joint marginal is the sum of one 0.6.0 run per participant on their own
-    P and pi0, and so is its gradient, participant by participant.
+    P and pi0, and so is its gradient, participant by participant.  The joint
+    function is compiled in PyTensor's default mode, as a sampler would run it;
+    the per-participant references run on the Python VM, which is cheaper and
+    finite for the forward pass alone.  Both sides are checked finite first.
     """
     rng = np.random.default_rng(3)
     N, T = 3, 25
@@ -314,9 +320,11 @@ def test_per_person_P_matches_per_person_runs():
     pi0 = pt.tensor("pi0", shape=(N, K), dtype="float64")
     m = pt.tensor("mask", shape=(N, T), dtype="float64")
     joint = forward_log_marginal(log_em, pt.log(P), pt.log(pi0), m)
-    value, g_em, g_P, g_pi0 = pytensor.function(
-        [log_em, P, pi0, m], _value_and_grads(joint, [log_em, P, pi0])
-    )(em, Ps, pi0s, mask)
+    with compiled_mode():
+        joint_fn = pytensor.function(
+            [log_em, P, pi0, m], _value_and_grads(joint, [log_em, P, pi0])
+        )
+    value, g_em, g_P, g_pi0 = joint_fn(em, Ps, pi0s, mask)
 
     log_em1 = pt.tensor("log_em1", shape=(1, T, K), dtype="float64")
     P1 = pt.tensor("P1", shape=(K, K), dtype="float64")
@@ -328,7 +336,8 @@ def test_per_person_P_matches_per_person_runs():
     )
     runs = [single_fn(em[n : n + 1], Ps[n], pi0s[n], mask[n : n + 1]) for n in range(N)]
 
-    for got in (value, g_em, g_P, g_pi0):
+    # assert_allclose treats NaN == NaN; require finite numbers first.
+    for got in (value, g_em, g_P, g_pi0, *(x for r in runs for x in r)):
         assert np.all(np.isfinite(got))
     np.testing.assert_allclose(value, sum(r[0] for r in runs), rtol=1e-12)
     np.testing.assert_allclose(g_em, np.concatenate([r[1] for r in runs]), rtol=1e-12)
@@ -448,6 +457,28 @@ def test_infer_regimes_draws_v060_regimes_for_a_seed(make_model, per_person_P):
     got = model.infer_regimes(idata, n_draws=8, seed=11)["posterior_regimes"]
     want = v060.regimes_np(model, idata, n_draws=8, seed=11)
     np.testing.assert_array_equal(got["regimes"].values, want)
+
+
+def test_compiled_posthoc_matches_v060():
+    """The compiled post-hoc path, the one users run, gives 0.6.0's results.
+
+    The other post-hoc parity tests run on the Python VM.  Here the emission
+    and the filter are compiled in PyTensor's default mode (Numba), as
+    ``compute_log_likelihood`` and ``infer_regimes`` compile them outside the
+    tests.  One case, an unbalanced panel with a per-participant P, since each
+    compiled graph costs seconds.
+    """
+    model = _ragged_no_pooling_model()
+    idata = _posterior(model, per_person_P=True)
+    with compiled_mode():
+        model.compute_log_likelihood(idata)
+        regimes = model.infer_regimes(idata, n_draws=8, seed=11)["posterior_regimes"]
+        want_ll = v060.log_likelihood_np(model, idata)
+        want_regimes = v060.regimes_np(model, idata, n_draws=8, seed=11)
+    got_ll = idata["log_likelihood"]["obs"].values
+    assert np.all(np.isfinite(got_ll))
+    np.testing.assert_allclose(got_ll, want_ll, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(regimes["regimes"].values, want_regimes)
 
 
 def test_chunking_draws_changes_nothing(monkeypatch):
