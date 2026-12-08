@@ -28,9 +28,12 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Literal
 
+import jax
 import numpy as np
 import pytensor
 import pytensor.tensor as pt
+from pytensor.compile.mode import get_default_mode, get_mode
+from pytensor.link.jax.linker import JAXLinker
 from scipy.special import softmax
 
 from .likelihoods.builder import build_log_emission
@@ -183,6 +186,11 @@ def _compile_filter_fn(K: int, T: int, with_alpha: bool):
     ``with_alpha`` also the ``(B, T, K)`` normalised log-forward variables.
     ``B`` may change from call to call; ``T`` is fixed, which also lets the
     function compile under PyTensor's JAX mode.
+
+    The filter runs in float64 whatever the configured mode.  Under PyTensor's
+    JAX mode with JAX's x64 off (as ``hssm.set_floatX("float32")`` sets), a
+    JAX-compiled float64 graph silently computes in float32, so there the
+    function is compiled with Numba instead.
     """
     log_em = pt.tensor("log_em", shape=(None, T, K), dtype="float64")
     log_P = pt.tensor("log_P", shape=(None, K, K), dtype="float64")
@@ -190,7 +198,10 @@ def _compile_filter_fn(K: int, T: int, with_alpha: bool):
     mask = pt.tensor("mask", shape=(None, T), dtype="float64")
     log_c, log_alpha = forward_filter(log_em, log_P, log_pi0, mask)
     outputs = [log_c, log_alpha] if with_alpha else [log_c]
-    return pytensor.function([log_em, log_P, log_pi0, mask], outputs)
+    mode = get_default_mode()
+    if isinstance(mode.linker, JAXLinker) and not jax.config.jax_enable_x64:
+        mode = get_mode("NUMBA")
+    return pytensor.function([log_em, log_P, log_pi0, mask], outputs, mode=mode)
 
 
 def _chunks(

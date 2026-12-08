@@ -509,6 +509,32 @@ def test_posthoc_runs_under_pytensor_jax_mode():
     assert (regimes["posterior_regimes"]["regimes"].values >= -1).all()
 
 
+def test_filter_stays_float64_under_jax_mode_without_x64():
+    """Under PyTensor's JAX mode with JAX's x64 off, the filter is float64.
+
+    ``hssm.set_floatX("float32")`` turns x64 off, and a JAX-compiled float64
+    graph then computes in float32, while 0.6.0's NumPy filter was float64 in
+    every mode.  So there the filter is compiled with Numba.
+    """
+    rng = np.random.default_rng(12)
+    B, T = 4, 30
+    mask = np.ones((B, T))
+    mask[1, 20:] = 0.0
+    args = (
+        rng.uniform(-18.0, -1.0, size=(B, T, K)),
+        np.log(_random_stochastic(rng, (B, K, K))),
+        np.log(_random_stochastic(rng, (B, K))),
+        mask,
+    )
+    want = ffbs._compile_filter_fn(K, T, with_alpha=True)(*args)
+    jax.config.update("jax_enable_x64", False)  # `_float64` restores it
+    with pytensor.config.change_flags(mode="JAX"):
+        got = ffbs._compile_filter_fn(K, T, with_alpha=True)(*args)
+    for g, w in zip(got, want):
+        assert g.dtype == np.float64
+        np.testing.assert_allclose(g, w, rtol=1e-12, atol=1e-12)
+
+
 def test_per_person_P_changes_only_that_participant():
     """Changing one participant's P moves only their per-trial terms."""
     model = _ragged_no_pooling_model()
