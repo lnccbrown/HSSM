@@ -5,6 +5,11 @@ on:
     types:
       - published
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.6.0)"
+        required: true
+        type: string
 
 jobs:
   lint_and_typecheck:
@@ -15,6 +20,8 @@ jobs:
     name: Build wheel and publish to TestPyPI, then PyPI
     needs: [lint_and_typecheck]
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
     strategy:
       fail-fast: true
@@ -24,11 +31,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Setup environment
         uses: ./.github/setup-env
         with:
           python-version: ${{ matrix.python-version }}
+
+      - name: Check pyproject version matches the release tag
+        run: |
+          VERSION="$(uv version --short)"
+          if [ "$VERSION" != "${RELEASE_TAG#v}" ]; then
+            echo "::error::pyproject version $VERSION does not match tag $RELEASE_TAG"
+            exit 1
+          fi
 
       - name: Build the wheel
         run: uv build
