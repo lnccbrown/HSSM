@@ -513,7 +513,14 @@ class RegressionParam(Param):
         formula = cast("str", self.formula)
         rhs = formula.split("~")[1]
         formula = f"response ~ {rhs}"
-        dm = design_matrices(formula, data=data, extra_namespace=extra_namespace)
+        try:
+            dm = design_matrices(formula, data=data, extra_namespace=extra_namespace)
+        except KeyError as e:
+            # formulae raises a bare KeyError for a term that names no column.
+            raise ValueError(
+                f"The formula `{self.formula}` for parameter `{self.name}` "
+                f"references {e.args[0]!r}, which is not a column in the data."
+            ) from e
         return dm
 
     def reformat_formula(self):
