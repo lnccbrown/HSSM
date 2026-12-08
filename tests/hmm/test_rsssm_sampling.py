@@ -9,8 +9,8 @@ is in ``test_rsssm_recovery.py``.
 
 Note on the tutorial regression: the *structural* agreement of RSSSM's
 likelihood with the hand-written tutorial is asserted deterministically in
-``test_rsssm.py::test_forward_marginal_matches_tutorial``, within 1e-3 on
-float32 inputs (not bit for bit).  Independent sampling of two different
+``test_rsssm.py::test_forward_marginal_matches_tutorial``, within 1e-3 (float32
+data; not bit for bit).  Independent sampling of two different
 parameterisations — soft Potential vs. the ``ordered`` transform — cannot match
 draw-for-draw, so here we assert recovery instead.
 """

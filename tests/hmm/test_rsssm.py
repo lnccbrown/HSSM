@@ -4,7 +4,8 @@ Covers: imports / re-exports, the three construction paths and config
 variants, validation and v1 rejections, the spec resolvers and ordering
 heuristic, the unbalanced-panel padding (and its exact-marginal property), and
 the agreement of RSSSM's emission+forward with the hand-written tutorial
-forward algorithm (within 1e-3 on float32 inputs).
+forward algorithm (within 1e-3; float32 data, and float32 parameters on
+RSSSM's side).
 """
 
 from __future__ import annotations
@@ -1363,12 +1364,17 @@ def test_forward_marginal_value_matches_numpy_reference_long(compiled_forward):
 
 
 # ---------------------------------------------------------------------------
-# Structural agreement with the tutorial (within 1e-3 on float32 inputs)
+# Structural agreement with the tutorial (within 1e-3, not bit for bit)
 # ---------------------------------------------------------------------------
 
 
 def test_forward_marginal_matches_tutorial():
-    """RSSSM's emission+forward equals the hand-written tutorial marginal."""
+    """RSSSM's emission+forward matches the hand-written tutorial marginal.
+
+    Within 1e-3, not bit for bit: both sides get float32 data and P, but only
+    RSSSM's side gets float32 v, a, z and t (the tutorial's DDM takes them as
+    Python floats), which leaves a gap of about 1e-6.
+    """
     data, _ = simulate_hmm_ddm_data(
         80,
         {
