@@ -27,6 +27,7 @@ from hssm import RSSSM
 from hssm.hmm import ffbs
 from hssm.hmm.likelihoods import builder
 from hssm.hmm.likelihoods.forward import forward_filter, forward_log_marginal
+from hssm.hmm.specs import NoPooling
 
 from . import reference_v060 as v060
 from .conftest import compiled_mode, make_panel
@@ -290,7 +291,7 @@ def _posterior(model, *, n_chains=2, n_draws=6, per_person_P=False, seed=5):
     rng = np.random.default_rng(seed)
     N = model.n_participants
     lead = (n_chains, n_draws)
-    no_pooling = model.model_config.pooling.__class__.__name__ == "NoPooling"
+    no_pooling = isinstance(model.model_config.pooling, NoPooling)
     person = (N,) if no_pooling else ()
     dims = ("p",) if no_pooling else ()
     v = np.sort(rng.normal(0.5, 0.8, size=lead + person + (K,)), axis=-1)
@@ -347,7 +348,7 @@ def test_batched_log_likelihood_matches_v060_numpy(make_model, per_person_P):
     want = v060.log_likelihood_np(model, idata)
     assert got.shape == want.shape == (2, 6, int(model._mask.sum()))
     assert np.all(np.isfinite(got))
-    np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-10)
+    np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize(("make_model", "per_person_P"), _POSTHOC_CASES)
@@ -399,7 +400,7 @@ def test_per_person_pi0_in_log_likelihood_and_regimes(monkeypatch):
         idata["log_likelihood"]["obs"].values,
         v060.log_likelihood_np(model, idata),
         rtol=1e-12,
-        atol=1e-10,
+        atol=1e-12,
     )
     got = model.infer_regimes(idata, n_draws=6, seed=2)["posterior_regimes"]
     want = v060.regimes_np(model, idata, n_draws=6, seed=2)

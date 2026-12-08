@@ -138,7 +138,7 @@ def test_filter_terms_sum_to_pytensor_marginal():
     log_lik, log_P, log_pi0 = _random_hmm(rng, K, T)
 
     log_c, _ = _filter(log_lik, log_P, log_pi0)
-    numpy_marginal = float(log_c.sum())
+    filter_marginal = float(log_c.sum())
 
     pt_marginal = float(
         forward_log_marginal(
@@ -148,7 +148,7 @@ def test_filter_terms_sum_to_pytensor_marginal():
             pt.ones((1, T)),
         ).eval()
     )
-    assert abs(numpy_marginal - pt_marginal) < 1e-6
+    assert abs(filter_marginal - pt_marginal) < 1e-6
 
 
 def _brute_force_log_marginal(log_lik, log_P, log_pi0):
