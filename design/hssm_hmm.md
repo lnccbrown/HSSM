@@ -1,8 +1,8 @@
 # HSSM-HMM Class: Design Document
 
 **Issue:** [#957](https://github.com/lnccbrown/HSSM/issues/957)
-**Status:** v1 feasibility-validated
-**Companions:** [hssm_hmm_overview.md](./hssm_hmm_overview.md) (high-level summary for applied users); [hssm_hmm_math.md](./hssm_hmm_math.md) (full math spec — v1 model in §14; planned Phase 6.1 hierarchical extension in §5–13)
+**Status:** v1 shipped in HSSM 0.6.0 (experimental); the hierarchical (partial-pooling) release is planned in §11
+**Companions:** [hssm_hmm_overview.md](./hssm_hmm_overview.md) (high-level summary for applied users); [hssm_hmm_math.md](./hssm_hmm_math.md) (the math: the v1 model in §2; the Phase 6.1 hierarchical extension in §3–7; the spike, decisions and numerical checks in §8–11). The hierarchical release plan is §11 below.
 
 This is the rigorous design for `RSSSM`. The TL;DR below is the 2-minute summary; the "Where to read next" block at its bottom is the navigation map into the rest of the document.
 
@@ -40,7 +40,7 @@ Sample-time is one JIT-compile unit, roughly constant in `N`. Post-hoc is decoup
 - **Unbalanced panels in v1.** Participants may have different trial counts: `pad_and_align_to_T_max` end-pads each participant to `T_max` and carries an emission mask that zeroes padded steps inside the scan, leaving the marginal exact (the rectangular `(N, T_max, …)` reshape still powers the batched `scan`).
 - **Reject `missing_data`, `deadline`, and the *global iid* `p_outlier` / `lapse` in v1.** The first two re-order rows and would corrupt the trial-axis Markov structure; a single shared `p_outlier` rate assumes the per-trial-mixture contract the HMM doesn't satisfy. A *per-regime* `p_outlier` (via `switching_params` or a length-K vector) **is** supported — it attaches to each regime's own emission.
 
-**Validation status** (full table in §7.4; reproduction scripts in [docs/design/v1_extra_validations/](./v1_extra_validations/)). Throwaway prototype runs have settled every load-bearing decision above plus the breadth and edge-case claims:
+**Validation status** (full table in §7.4; the prototype's reproduction scripts were not committed to the repository). Throwaway prototype runs have settled every load-bearing decision above plus the breadth and edge-case claims:
 
 | Dimension | Validated | Result |
 |---|---|---|
@@ -79,6 +79,7 @@ idata = model.compute_log_likelihood(
 - Want to **understand the model** → §3 (formulation), §10.1.1–10.1.5 (load-bearing decisions).
 - Want to **extend** it → §4 (architecture), §8 (extension hooks for v2/v3).
 - Want to **verify the design holds up** → §7.4 (feasibility-prototype validations).
+- Want the **hierarchical (partial-pooling) release** → §11 (the plan, PR by PR) and [hssm_hmm_math.md](./hssm_hmm_math.md) (its math, spike results and decisions).
 
 ---
 
@@ -86,7 +87,7 @@ idata = model.compute_log_likelihood(
 
 ### 1.1 What this design covers
 
-A new top-level class `RSSSM` that fits **regime-switching sequential sampling models** through the same user-facing pattern as `HSSM(...)` and `RLSSM(...)`. The class wraps the manual construction shown in [docs/tutorials/hmm_ddm_regime_switching.ipynb](../tutorials/hmm_ddm_regime_switching.ipynb) so that users do not need to assemble the PyMC model by hand. See the TL;DR above for the one-paragraph model description and §3 for the formal specification.
+A new top-level class `RSSSM` that fits **regime-switching sequential sampling models** through the same user-facing pattern as `HSSM(...)` and `RLSSM(...)`. The class wraps the manual construction shown in [docs/tutorials/hmm_ddm_regime_switching.ipynb](../docs/tutorials/hmm_ddm_regime_switching.ipynb) so that users do not need to assemble the PyMC model by hand. See the TL;DR above for the one-paragraph model description and §3 for the formal specification.
 
 ### 1.2 v1 scope (this design)
 
@@ -99,7 +100,7 @@ The first version targets the **simplest useful case** so that we can:
 - Arbitrary number of regimes `K >= 2`.
 - A subset of SSM parameters that switch by regime (declared as a flat list). Each SSM parameter follows a three-mode rule: a scalar is *shared*, a length-K vector is *fixed per regime*, and listing it in `switching_params` makes it *inferred per regime*.
 - All non-switching SSM parameters shared across regimes by default.
-- Unbalanced panel of participants (each may have a different trial count; `pad_and_align_to_T_max` end-pads to `T_max` with an emission mask). Two pooling modes: **full pooling** (global SSM parameters, the default) and **no pooling** (`pooling="none"` — independent per-participant SSM parameters, with `P` and `pi0` global). The latent regime sequence `s_{n,1:T}` is always per-participant. Hierarchical (partial) pooling of regime-specific parameters is a deferred Phase 6.1 extension (§8).
+- Unbalanced panel of participants (each may have a different trial count; `pad_and_align_to_T_max` end-pads to `T_max` with an emission mask). Two pooling modes: **full pooling** (global SSM parameters, the default) and **no pooling** (`pooling="none"` — independent per-participant SSM parameters, with `P` and `pi0` global). The latent regime sequence `s_{n,1:T}` is always per-participant. Hierarchical (partial) pooling of regime-specific parameters is a deferred Phase 6.1 extension (§8), planned in §11.
 - Configurable Dirichlet prior on each row of the transition matrix (sticky concentration by default), specified via the HSSM-style prior-dict surface.
 - Initial-state distribution `pi0`: fixed uniform by default; user-overridable to a fixed vector or an opt-in estimable (global) Dirichlet `pi0`.
 - Per-regime `p_outlier` lapse mixture: when `p_outlier` is in `switching_params` (inferred) or supplied as a length-K vector (fixed), each regime's emission becomes `(1 - p_outlier_k) * SSM_k + p_outlier_k * lapse` (fixed `Uniform(0, 20)` lapse over RT).
@@ -130,7 +131,7 @@ The implementation phases (Section 9) are independent commits that can land in o
 
 ### 2.1 The extension surface
 
-`HSSMBase` (in [src/hssm/base.py](../../src/hssm/base.py)) exposes exactly one abstract method:
+`HSSMBase` (in [src/hssm/base.py](../src/hssm/base.py)) exposes exactly one abstract method:
 
 ```python
 @abstractmethod
@@ -141,7 +142,7 @@ Everything else — data validation, parameter parsing, formula construction, pr
 
 ### 2.2 The per-trial likelihood contract
 
-`make_distribution` in [src/hssm/distribution_utils/dist.py](../../src/hssm/distribution_utils/dist.py) expects the loglik (Op or callable) to return **per-trial log-likelihood contributions**: one logp per row of `data`. The total log-likelihood is the sum. Standard HSSM models satisfy this trivially because their trials are conditionally independent.
+`make_distribution` in [src/hssm/distribution_utils/dist.py](../src/hssm/distribution_utils/dist.py) expects the loglik (Op or callable) to return **per-trial log-likelihood contributions**: one logp per row of `data`. The total log-likelihood is the sum. Standard HSSM models satisfy this trivially because their trials are conditionally independent.
 
 For RLSSM and HMM, conditional independence holds only after handling the cross-trial coupling internally inside the Op:
 - **RLSSM** computes per-trial parameters deterministically from the RL rule, then evaluates the emission per trial. Per-trial contribution is recovered directly.
@@ -149,10 +150,10 @@ For RLSSM and HMM, conditional independence holds only after handling the cross-
 
 ### 2.3 RLSSM as structural template
 
-[src/hssm/rl/rlssm.py](../../src/hssm/rl/rlssm.py) demonstrates the across-trial-dynamics pattern HSSM-HMM follows:
+[src/hssm/rl/rlssm.py](../src/hssm/rl/rlssm.py) demonstrates the across-trial-dynamics pattern HSSM-HMM follows:
 
 1. Subclass `HSSMBase`.
-2. Define a config dataclass extending `BaseModelConfig` ([src/hssm/rl/config.py](../../src/hssm/rl/config.py)).
+2. Define a config dataclass extending `BaseModelConfig` ([src/hssm/rl/config.py](../src/hssm/rl/config.py)).
 3. Validate panel structure; store `n_participants` / `n_trials` on `self`.
 4. Reject `missing_data` and `deadline` (they would re-order rows and corrupt cross-trial structure).
 5. Build the differentiable Op **before** `super().__init__()` (because base `__init__` calls `_make_model_distribution`).
@@ -782,7 +783,7 @@ v1 builds the PyMC model directly rather than through bambi (decision 10.1.8),
 so the inherited-method surface is narrower than a pure `HSSMBase` subclass.
 `HSSMBase` exposes `pymc_model` as a *property* that returns
 `self.model.backend.model` — it reaches *through* the bambi model
-([src/hssm/base.py](../../src/hssm/base.py)). `RSSSM` therefore **overrides
+([src/hssm/base.py](../src/hssm/base.py)). `RSSSM` therefore **overrides
 the `pymc_model` property** to return the directly-built model; with that one
 override in place, every method below that depends only on `pymc_model` +
 `traces` works unchanged.
@@ -827,7 +828,7 @@ inherited method.
 
 ### 7.1 Tutorial regression
 
-The first non-trivial test reproduces [docs/tutorials/hmm_ddm_regime_switching.ipynb](../tutorials/hmm_ddm_regime_switching.ipynb) using `RSSSM`:
+The first non-trivial test reproduces [docs/tutorials/hmm_ddm_regime_switching.ipynb](../docs/tutorials/hmm_ddm_regime_switching.ipynb) using `RSSSM`:
 - Same data-generating process, same priors, same sampling settings, same seed.
 - Posterior means for `v`, `a`, `z`, `t`, `P` must match the tutorial's results **bit-for-bit** (to 4 decimal places) — the feasibility prototype confirmed this is achievable when the graph is structurally identical (scalar-marginal contribution + `ordered`-transform anchor).
 - Recovered FFBS regime probabilities must agree trial-by-trial with the tutorial's FFBS output (per-trial probabilities differing by less than 0.05 on average; the prototype matched to 4 decimal places).
@@ -875,9 +876,8 @@ to three switching parameters) **and multi-participant at K=2 and K=3**, under
 (`approx_differentiable`) likelihood on DDM, and the LAN likelihood on a
 **LAN-only SSM** (`angle`, no analytical comparand). The numerical-stability
 edge case (empty / highly imbalanced regimes) was also exercised and produced
-no NaN/Inf propagation. The full reproduction scripts are archived under
-[docs/design/v1_extra_validations/](./v1_extra_validations/) along with a
-findings report.
+no NaN/Inf propagation. The prototype's reproduction scripts and findings
+report were not committed to the repository.
 
 **Not yet exercised — Phase 2+ must still validate:**
 - the `RSSSM` subclass overrides against the real `HSSMBase` (the
@@ -895,7 +895,7 @@ This section is load-bearing for the v2/v3 roadmap. Every deferred feature liste
 
 | Future feature | v1 hook | Surface change |
 |---|---|---|
-| Hierarchical (partial) pooling | `PoolingSpec` union on `RSSSMConfig.pooling` (v1 ships `FullPooling` / `NoPooling`) | New variant `PartialPooling(...)`; constructor signature unchanged. |
+| Hierarchical (partial) pooling | `PoolingSpec` union on `RSSSMConfig.pooling` (v1 ships `FullPooling` / `NoPooling`) | New variant `PartialPooling(params=...)`; constructor signature unchanged. Planned in §11. |
 | Covariate-driven `P` | `TransitionPriorSpec` union on `RSSSMConfig.transition_prior` | New variant `CovariateDrivenTransition(formula=..., link=...)`; Op factory branches on variant type. |
 | Per-regime priors / regressions for switching params | `switching_params` is `list[str]` in v1; v2 widens to `list[str] \| dict[str, RegimePriorSpec]` | Backwards-compatible: a list is treated as a dict with default specs. |
 | Per-participant (non-global) `pi0` | `InitialDistributionSpec` union (v1 ships uniform / fixed-vector / global Dirichlet) | New variant or a per-participant Dirichlet; `_build_pymc_model` declares a per-participant `pi0`. |
@@ -979,7 +979,7 @@ op) from the analytical `logp_ddm` call.
 - Changelog entry.
 
 ### Phase 6+ — Deferred features (separate PRs, in priority order)
-1. Hierarchical (partial) pooling of switching params across participants.
+1. Hierarchical (partial) pooling of switching params across participants — planned in §11.
 2. Per-participant (non-global) `pi0`.
 3. Covariate-driven transitions.
 4. Per-regime priors / regressions for switching params.
@@ -1091,6 +1091,269 @@ These remain to be resolved before Phase 2 begins (or, where noted, during imple
 2. **`infer_regimes` return shape: per-draw sequences vs marginal probabilities.** Section 5.5 returns both. **Proposed:** keep both — they serve different downstream uses (per-draw for plotting credible bands, marginals for trial-level summaries).
 
 3. **PR scoping for v1.** Phases 2–5 together = a fully usable v1. They can also be split across multiple PRs (e.g. Phase 2 alone for the initial commit, then a second PR with Phases 3–5). To be decided when the first phase nears completion; the architecture supports either path.
+
+---
+
+## 11. Hierarchical release plan (partial pooling)
+
+This section is the plan for the release after 0.6.0: Phase 6.1 of §9, hierarchical (partial) pooling across participants. The math, the spike that fitted the full target model, and the design decisions with their evidence are in [hssm_hmm_math.md](./hssm_hmm_math.md); this section turns them into pull requests. Section references of the form "math §N" point there.
+
+**Target.** v and a switch by regime. v, a, z and t are pooled across people (each person's value drawn from a population distribution fitted in the same model). Each person has their own switching rates. Fits use nutpie, and a tutorial shows a full fit at N = 20, T = 300, K = 2.
+
+**Shape of the work.** This design doc is PR 0. Eleven PRs follow, partly in parallel. Each can be tested on its own, and today's fits keep their numbers (§11.2).
+
+### 11.1 Where it plugs in
+
+The v1 hooks of §8 take the new variants; the constructor signature does not change.
+
+| Hook | New variant | PR |
+| --- | --- | --- |
+| `PoolingSpec` (`specs.py`) | `PartialPooling(params=(...))`, naming the pooled parameters | 3, widened in 4–6 |
+| `TransitionPriorSpec` | a logistic-normal per-person transition prior (name chosen in PR 8) | 8 |
+| `InitialDistributionSpec` | `initial_distribution="stationary"` | 9 |
+| L1 `forward_log_marginal` | `log_P` of shape (N, K, K) or (1, K, K), `log_pi0` of shape (N, K) | 7 |
+| L2/L3 `build_log_emission` | a shape per parameter instead of one pooling mode for all | 3 |
+| `RSSSM.sample` | nutpie by default under partial pooling | 3 |
+
+A sketch of the finished call; the names beyond `PartialPooling(params=...)` and `"stationary"` are set by the PRs that add them:
+
+```python
+model = hssm.RSSSM(
+    data=df,
+    model="ddm",
+    K=2,
+    switching_params=["v", "a"],
+    pooling=PartialPooling(params=("v", "a", "z", "t")),
+    transition_prior=...,  # logistic-normal per person (PR 8)
+)
+idata = model.sample()  # nutpie under partial pooling
+```
+
+### 11.2 Rules for every PR
+
+**One capability, behind the new option.**
+
+- Partial pooling names the parameters it pools, e.g. `PartialPooling(params=("v",))`, so a call keeps its meaning as later PRs widen the set. Naming a parameter that is not yet poolable raises.
+- Anything not yet supported raises `NotImplementedError`, and the PR body lists each one. Until a PR says otherwise, these raise under partial pooling:
+  - an anchor other than v, or v not switching;
+  - `NoOrdering`;
+  - fixed per-regime values (a length-K vector) for a pooled parameter;
+  - LAN emissions (PR 2 settles whether nutpie's JAX backend can run them; math §6);
+  - `p_outlier` in `switching_params`.
+
+**Existing fits keep their numbers.**
+
+- A global P goes through the new code as (1, K, K), broadcast inside the step.
+- Bit-for-bit check: the log-density and its gradient match a vendored copy of 0.6.0's forward pass at fixed points, in compiled mode.
+- Structurally different comparisons (zero offsets, zero spread, a tiled P) match within rtol 1e-12 in float64.
+- Fixed-seed draws are not compared across structures: a 1e-14 change in a gradient re-routes NUTS.
+- The fast tests run on PyTensor's Python VM (the autouse `_python_vm` fixture in `tests/hmm/conftest.py`), where the analytical DDM's gradient in a and t is NaN; it is finite when compiled. Gradient checks therefore run under `compiled_mode()`, or in the slow suite through `also_compiled_when_slow`.
+- `test_forward_marginal_matches_tutorial` compares with the hand-written tutorial within 1e-3 on float32 inputs. It is not a bit-for-bit check and does not replace the one above.
+
+**Fast tests** cover shapes and parity, as above, and each PR's NotImplementedErrors.
+
+**Recovery comes in two tiers.**
+
+- *pytest slow tests at small size.* The size the spike timed (math §8.10): N = 6, T = 150, 2 chains × (500 tuning + 500 draws), about 2.2 min per fit. At that size there are a few divergences and ESS is under 100, so these tests check recovery loosely, as intervals covering the truth, and never assert the gate numbers. All new RSSSM slow tests together take ≤ 15 min.
+  - Budget: the slow job runs one test at a time with a 90-min limit (`run_tests.yml`), and its slowest leg already takes about 48 min (Python 3.12, weekly drift run of 2026-12-07).
+  - Slow tests carry the `slow` mark and CI selects them with `-m slow`; there is no `--runslow` flag. Every test runs with `--timeout=600` and `--reruns=1`, and a rerun is untimed.
+  - Slow tests do not run on PRs. Run them by dispatching `run_slow_tests.yml` on the branch. On `main` they run on pushes marked `[run slow]`, weekly from `drift.yml`, and inside `coverage.yml` on every push.
+- *Target-size runs as scripts* on the PR 1 simulator (§11.4): N = 20, T = 300, K = 2, 3 seeds, 4 chains × 1,000 draws after 1,000 tuning steps. A run takes 14–22 min of sampling on 4 CPUs (math §8.2). The PR body reports the gate numbers of §11.3 for each seed.
+
+**Regime recovery and per-trial log-likelihood** (`infer_regimes`, `compute_log_likelihood`, `plot_regime_recovery`) work for the new option in the same PR.
+
+**Changelog:** each PR adds its own item to `docs/changelog.md`. The items for PRs 3 to 6 describe partial pooling as it then stands; the release groups them.
+
+**Mechanics.**
+
+- Each PR is branched from the commit its dependencies leave (§11.6) and stays in draft until its parent merges, because a push dismisses approvals on HSSM.
+- HSSM merges with merge commits. When a parent merges, retarget the child to `main`; no rebase or force-push is needed.
+- Nothing merges without a maintainer's review.
+
+### 11.3 Gate numbers
+
+Each target-size run is judged on these, at 4 chains × 1,000 draws.
+
+| Gate | Threshold |
+| --- | --- |
+| Run | no divergences |
+| Group level (population means and spreads) | R-hat ≤ 1.02; bulk and tail ESS ≥ 400 |
+| Person level (each person's v, a, z, t and, where per person, P(stay)) | minimum ESS ≥ 400; maximum R-hat ≤ 1.05; at most 5% of values above 1.02 |
+| Label flips in a | none; a person counts as flipped only when at least two chains have 90% intervals for a(n, 1) − a(n, 0) that exclude zero on opposite sides |
+| Recovery | person-level RMSE of posterior means no worse than no pooling on the same data; 90% intervals cover the truth at least 85% of the time, per block |
+
+Why these numbers:
+
+- **Recalibrated group gate.** It was R-hat ≤ 1.01 and ESS ≥ 1,000. Every converged target fit in the spike missed ESS 1,000 (the mean log v gap at 530–665, and other nodes as low as 705) while passing 400, with R-hat ≤ 1.015 (math §8.2, decision 14).
+- **Person-level R-hat allows for noise.** On converged chains rank-normalised R-hat exceeds 1 by about 4/ESS, so at ESS ≈ 400 a third of 160 values exceed 1.01 (math check 10). Requiring ≤ 1.01 for every person fails nearly every converged run.
+- **Label flips** are counted on a only: v's ordering fixes the labels, and a person whose true a shift is near zero has a posterior that straddles zero without being flipped (math §5).
+- **Coverage is noisy at this size.** A block has 40 values (v, a, P(stay)) or 20 (z, t), so one value moves coverage by 2.5 or 5 points; a block with true 90% coverage falls below 85% one time in ten (math check 12). Report coverage as a count (e.g. 33/40) next to the percentage.
+- **P under a global-P model.** A model with one global P (no pooling, full pooling, or a pooled model before PR 8) cannot cover per-person stay probabilities: the spike's no-pooling fits covered 30–37.5% (math §8.4). For such a model the coverage gate applies to v, a, z and t, and P is judged by RMSE.
+
+Any later recalibration is recorded in math §9 with its evidence.
+
+### 11.4 The recovery simulator (PR 1)
+
+A seeded simulator for the target population, reused by every later recovery run. The spike's population (math §8.1) is the starting point:
+
+| Block | Population (link scale) |
+| --- | --- |
+| v(n, 0) | N(0.5, 0.3) |
+| log v gap | N(log 1.5, 0.3); a set of "small-gap" people with gap 0.3 |
+| log a | baseline b ~ N(log 1.4, 0.15); shift d ~ N(0.3, 0.15); log a(n, k) = b ∓ d/2 |
+| logit z, log t | N(0.1, 0.2), N(log 0.3, 0.2) |
+| stay logits | N((2.2, 2.9), 0.5); first regime uniform |
+| lapses (option) | `p_outlier` = 0.05: RT ~ Uniform(0, 20), random response |
+
+- N = 20, T = 300, K = 2 at target size; the slow tests use it at N = 6, T = 150.
+- Options the later PRs need: a population where everyone is the same (all spreads 0) for full pooling; a global P (stay-logit spread 0) as well as per-person P at logit spreads 0.5 and 1.0 (PR 8); lapses on or off (PR 6).
+
+Two lessons from the spike, as recommendations for PR 1:
+
+- The spike fixed the number of small-gap people at 4 for any N, so 4 of 6 people had small gaps at slow-test size. Scaling it with N (4 of 20 is 20%) keeps the slow tests' population like the target's.
+- The spike drew d around a positive mean (0.3, spread 0.15), so nearly everyone's a is larger in the high-drift regime, which favours a same-sign shift. An option to draw shifts of both signs would let PR 5 report what same-sign shifts cost when the truth is mixed.
+
+### 11.5 The PRs
+
+| PR | Capability | Depends on | Gate |
+| --- | --- | --- | --- |
+| 1 | Baseline for v + a: simulator, no-pooling recovery | `main` | Gate 1 |
+| 2 | nutpie as an optional extra | `main` | — |
+| 3 | Pooling v | PR 2 and PR 7 | gate numbers |
+| 4 | Pooling a, the same in every regime | PR 3 | gate numbers |
+| 5 | Switching a under pooling | PR 4 and PR 1 | Gate 2 |
+| 6 | Pooling z and t | PR 5 | gate numbers |
+| 7 | Per-person P in the forward pass, FFBS and per-trial log-likelihood | `main` | parity |
+| 8 | Per-person switching rates (logistic-normal P) | PR 7 | Gate 3 |
+| 9 | Stationary starting state | PR 7 | — |
+| 10 | Checks for hierarchical fits | PRs 3–9 | — |
+| 11 | Tutorial and docs | PRs 3–10 | notebook check |
+
+#### PR 1 — Baseline for v + a
+
+- **Scope:** the seeded simulator of §11.4, and recovery of v and a switching under today's no pooling on it. Full pooling is judged only on a population where everyone is the same. Fixes the stale `--runslow` docstring at the top of `tests/hmm/test_rsssm_sampling.py`.
+- **New options / NotImplementedError:** none.
+- **Fast tests:** the simulator is deterministic for a seed; shapes; the small-gap people get the set gap; spreads of 0 give identical people.
+- **Slow tests:** no-pooling recovery of v and a switching at slow-test size, as interval coverage.
+- **Target-size runs:** no pooling on 3 seeds; the gate numbers in the PR body. These are the baseline RMSEs that PRs 3–6 must not lose to.
+- **Gate 1:** no pooling meets the gate numbers. Otherwise rethink the target.
+- **Heads-up from the spike** (its no-pooling stand-in had per-person priors set from the partial model's, not 0.6.0's defaults): coverage of v and a was 82.5% (33/40) on seeds 1 and 2, and seed 3 missed the person ESS gate (minimum 205). Today's no pooling may land on either side of the gate; report counts, and propose any recalibration with its evidence.
+
+#### PR 2 — nutpie
+
+- **Scope:** a `nutpie` extra (`nutpie>=0.16.10,<1`, PyMC's own minimum), and `hssm[nutpie]` in the `dev` group, so that CI and the notebook checks have it (tests run `uv sync`, notebooks `uv sync --group notebook`; both include `dev`). nutpie 0.16.11 requires `arviz>=0.23,<2.0`.
+- **New options:** none in the API; `nuts_sampler="nutpie"` already passes through to `pm.sample`.
+- **Fast tests:** a smoke test with the analytical likelihood and with a LAN on `backend="pytensor"`. A LAN on `backend="jax"` runs under nutpie's JAX backend, or is rejected with a clear error (math §6).
+- **Slow tests:** the tutorial model's posterior under nutpie agrees with numpyro's within Monte Carlo error.
+- **Changelog:** a dependency-changes item.
+
+#### PR 3 — Pooling v
+
+- **Scope:** `PartialPooling(params=("v",))`. v (N, K) from the base drift's mean and spread and the log-gaps' means and spreads, non-centred, so that each person is ordered by construction (math §3.2). a, z and t stay global. The emission builder and FFBS take a shape per parameter, built on PR 7's batched filter, not on the NumPy loops PR 7 removes.
+- **The gap's distribution:** fit the log-normal gap against a positive gap with mass near zero (half-normal, or a softplus of a normal) on the PR 1 simulator, and keep whichever passes the gates. On the spike's seed 1 the log-normal pulled the small-gap people up and v's coverage was 77.5% (math §8.5). State the costs of the one kept, including that a person whose data show no gap pulls the population's gap mean and spread. Expose the per-regime population means of v as Deterministics.
+- **Descending order** by negation, as `_make_descending_anchor` does.
+- **Sampler:** `sample()` defaults to nutpie under partial pooling and raises `ImportError` naming `hssm[nutpie]` when it is missing. An explicit `nuts_sampler="numpyro"` runs with a warning. Full and no pooling keep numpyro.
+- **Default priors** and starting values as in math §3.2 (spreads start at 0.1).
+- **NotImplementedError:** the list in §11.2, plus any pooled parameter other than v.
+- **Fast tests:** shapes; ordering in both directions; offsets at 0 match full pooling (rtol 1e-12).
+- **Slow tests:** recovery on the PR 1 simulator.
+- **Gate:** the gate numbers on target-size runs, RMSE against PR 1's no-pooling baseline.
+- **Depends on:** PR 2, and starts only after PR 7 merges, since both rewrite `ffbs.py`. If PR 2 is still open then, merge `main` into PR 2's branch first, so that PR 3's diff stays its own.
+
+#### PR 4 — Pooling a, the same in every regime
+
+- **Scope:** `"a"` accepted in `PartialPooling.params` when a is not switching. a (N,) through a log link: log a = μ_b + σ_b ε.
+- **Fast tests:** a stays positive; offsets at 0 match PR 3 with a = exp(μ_b).
+- **Slow tests:** recovery of the spread of a across people.
+- **Depends on:** PR 3.
+
+#### PR 5 — Switching a under pooling
+
+- **Scope:** a switching under partial pooling as baseline plus a centred shift, log a(n, k) = b(n) ∓ s·d(n)/2 at K = 2, with b(n) from PR 4 (math §3.2). v stays the ordering anchor.
+- **The shift d(n):** pooled, non-centred, each person's shift on the population's side: positive magnitudes (log-normal, or the gap distribution PR 3 keeps) and an option for the shift's direction s, as v's ordering has one. The spike's pooled normal d let 2 people flip a's labels on one seed of 4; same-sign shifts converged there with no flips (math §8.6). The spike's prior on the log magnitude was μ_d ~ N(−1.5, 1), σ_d ~ HalfNormal(0.5); the PR confirms it.
+- **K > 2:** how same-sign shifts generalise is open (math §10). Implement it or raise `NotImplementedError`, and say which.
+- **Fast tests:** d = 0 reproduces PR 4.
+- **Slow tests:** v and a against the PR 1 baseline, on the same simulated people.
+- **Gate 2:** the gate numbers, no label flips in a, and RMSE no worse than no pooling. Otherwise drop d and ship a shared across regimes.
+- **Depends on:** PR 4 and PR 1.
+
+#### PR 6 — Pooling z and t
+
+- **Scope:** z (N,) through a logit link and t (N,) through a log link, both the same in every regime. t keeps the soft floor, with no hard bound at the fastest RT: without lapses a trial faster than t gets log-density −66.1; with `p_outlier`, the lapse absorbs it (math §8.9). Each person's t starts at 0.025, as in no pooling.
+- **Fast tests:** values stay in support; t starts below each person's fastest RT; zero offsets give parity.
+- **Slow tests:** recovery with v and a switching, with and without lapses.
+- **Depends on:** PR 5.
+
+#### PR 7 — Per-person P in the forward pass
+
+- **Scope:** `forward_log_marginal`, FFBS and the per-trial log-likelihood accept `log_P` of shape (N, K, K) or (1, K, K), and `log_pi0` of shape (N, K). Today's step adds `log_P_[None, :, :]`, which assumes (K, K). The per-trial terms come from the forward scan's own step normalisers, compiled and batched over people and draws, replacing the NumPy loops of `ffbs.py` (math §7).
+- **New options:** none; this is internal.
+- **Fast tests:** a global P as (1, K, K) is bit-identical to 0.6.0 at fixed points (compiled); distinct per-person P match per-person reference runs; the batched per-trial log-likelihood matches today's NumPy one.
+- **Depends on:** `main`.
+
+#### PR 8 — Per-person switching rates
+
+- **Scope:** a logistic-normal P(n) as a new transition prior (math §3.3). At K = 2: logit P(n)ₖₖ = m_k + τ_k ε with m_k ~ N(2.303, 1) and τ_k ~ HalfNormal(0.5) (math §3.2). Switch logits centred at log(offdiag/diag) match the sticky prior's mean only at zero spread (and its median at K = 2); at K = 2 the mean stay probability falls from 0.909 to 0.877 at a logit spread of 1.0 (math check 8).
+- **Fast tests:** zero spread equals a global P (rtol 1e-12); rows sum to 1.
+- **Slow tests:** per-person stay probabilities at simulated logit spreads of 0.5 and 1.0, including people with small v gaps. A per-person P loses the help a shared, asymmetric P gives in fixing labels (math §5).
+- **Gate 3:** if per-person RMSE is no better than a global-P fit, ship the global P (PR 7 stays). Early evidence: at a logit spread of 0.5 on one seed, RMSE 0.030 against 0.035 and coverage 95% against 37.5% (math §8.7). Spread 1.0 and more seeds are open. ⚠ unverified: even with known DDM parameters, one person's stay logit has a posterior SD of about 0.54.
+- **Depends on:** PR 7.
+
+#### PR 9 — Stationary starting state
+
+- **Scope:** `initial_distribution="stationary"`, opt-in: each person's π₀ is the stationary distribution of their P(n) (one π₀ for a global P). `"uniform"` stays the default. The docstring states the assumption that the session starts in equilibrium; a warm-up phase breaks it (math §3.4).
+- **Fast tests:** π P = π, and the K = 2 formula holds.
+- **Depends on:** PR 7; per person once PR 8 lands.
+
+#### PR 10 — Checks for hierarchical fits
+
+- **Scope:** regime plots for per-person parameters, built on `_draw_regime_recovery` from #1553.
+- **Fast tests:** the plots render for each person under partial pooling.
+- **Not in this release:** leave-one-participant-out. Scored by log p(yₙ | θₙ, P(n)), PSIS fails at 300 trials per person, and K-fold by participant needs each person's parameters integrated out (math §7, check 11).
+- **Depends on:** PRs 3–9.
+
+#### PR 11 — Tutorial and docs
+
+- **Scope:** a hierarchical notebook (v and a switching, per-person P, nutpie, recovery, regimes, and per-trial LOO with its caveat), the API page (`docs/api/rsssm.md`), and its own changelog item.
+- **Test:** list the notebook in `.github/notebook-shards.txt` and run it by dispatching `check_notebooks.yml` on the branch with `notebook_path=docs/tutorials/<notebook>.ipynb`. It stays in mkdocs `execute_ignore`, since the docs job has a 30-min limit.
+- **Depends on:** PRs 3–10.
+
+### 11.6 Order
+
+```mermaid
+flowchart LR
+    PR0["PR 0<br/>design doc"] --> PR1["PR 1<br/>baseline"]
+    PR0 --> PR2["PR 2<br/>nutpie"]
+    PR0 --> PR7["PR 7<br/>per-person P<br/>in the forward pass"]
+    PR2 --> PR3["PR 3<br/>pool v"]
+    PR7 --> PR3
+    PR3 --> PR4["PR 4<br/>pool a"]
+    PR4 --> PR5["PR 5<br/>switching a"]
+    PR1 --> PR5
+    PR5 --> PR6["PR 6<br/>pool z, t"]
+    PR7 --> PR8["PR 8<br/>per-person P prior"]
+    PR7 --> PR9["PR 9<br/>stationary π₀"]
+    PR6 --> PR10["PR 10<br/>checks"]
+    PR8 --> PR10
+    PR9 --> PR10
+    PR10 --> PR11["PR 11<br/>tutorial, docs"]
+```
+
+- PRs 1, 2 and 7 branch off `main` in parallel. PRs 3 to 6 stack on PR 2; PR 3 also needs PR 7, and PR 5 also needs PR 1. PRs 8 and 9 stack on PR 7. PRs 10 and 11 come last.
+- Both lanes edit `_build_pymc_model`, so expect a merge conflict where they meet.
+- Both lanes also rewrite `src/hssm/hmm/ffbs.py`: PR 3 makes FFBS take per-parameter shapes, and PR 7 replaces its NumPy loops with the batched filter and takes a per-person P. So PR 3 starts only after PR 7 merges.
+- Watch draft PR #1387 (the Bambi rewrite): it touches `base.py` and `prior.py`, not `src/hssm/hmm`.
+- `main` has moved since v0.6.0: #1553 added `_draw_regime_recovery` to `rsssm.py`, changed `plot_regime_recovery` and changed `test_rsssm_ffbs.py`. Branch from `main` at `cf6e462` or later.
+
+### 11.7 Open questions
+
+- **Small v gaps:** which positive gap distribution passes the gates (PR 3); the same choice applies to a's shift magnitudes (PR 5).
+- **Same-sign shifts for K > 2** (PR 5).
+- **`p_outlier` comes out high under the lapse mixture:** 0.079 (90%: 0.072–0.087) against 0.05, with 5.3% lapses realised. The cause is not established; HSSM's lapse term omits 1/n_choices on the response (#1323).
+- **Gate 3 at a logit spread of 1.0, and on more seeds** (PR 8).
+- **LAN emissions under partial pooling:** nutpie's JAX backend, or `NotImplementedError` (PRs 2 and 3).
+- **Gate 1 for no pooling:** whether today's no pooling meets the coverage and person-ESS gates at target size (PR 1, §11.5).
+- **Reviewer:** a maintainer, named before any PR is marked ready.
 
 ---
 
