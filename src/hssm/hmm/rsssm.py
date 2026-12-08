@@ -144,6 +144,19 @@ def _ascending_initval(
     return pm.pytensorf.floatX(grid)
 
 
+def _describe_initial_distribution(spec: Any, K: int) -> str:
+    """Summarise an initial-distribution spec for ``RSSSM.__repr__``."""
+    if isinstance(spec, UniformInitialDistribution):
+        return "uniform"
+    if isinstance(spec, StationaryInitialDistribution):
+        return "stationary (pi0 P = pi0)"
+    if isinstance(spec, FixedInitialDistribution):
+        return f"fixed {np.round(spec.pi0_value(K), 4).tolist()}"
+    if isinstance(spec, DirichletInitialDistribution):
+        return f"Dirichlet(alpha={spec.concentration(K).tolist()})"
+    return type(spec).__name__
+
+
 @theme.targets_axes
 def _draw_regime_recovery(freq: np.ndarray, true_regimes: Any, *, ax: Any) -> Any:
     """Draw the regime probabilities `freq` (trials x regimes) into `ax`."""
@@ -212,12 +225,12 @@ class RSSSM(HSSMBase):
         - ``"uniform"`` (the default, also ``None``): ``1 / K`` per regime.
         - ``"stationary"``: the stationary distribution of the transition
           matrix, ``pi0 P = pi0``, the long-run share of trials in each
-          regime; one ``pi0`` for a global ``P``, one per participant for a
-          per-participant ``P``.  It adds no parameters and is exposed as the
-          deterministic ``pi0``.  It assumes the session starts in
-          equilibrium, as if the regime chain had already been running; a
-          warm-up phase, in which early trials favour one regime, breaks that
-          assumption.
+          regime.  ``P`` is global, so every participant starts from the same
+          ``pi0``.  It adds no parameters and is exposed as the deterministic
+          ``pi0``.  It assumes the session starts in equilibrium, as if the
+          regime chain had already been running; a warm-up phase, in which
+          early trials favour one regime, breaks that assumption (a fixed
+          vector or a Dirichlet ``pi0`` describes such a start).
         - A fixed length-K vector (e.g. ``[0.8, 0.2]``).
         - ``{"name": "Dirichlet", "alpha": ...}`` (or a ``bmb.Prior``): an
           estimable global ``pi0``, informed only by each participant's
@@ -1175,6 +1188,10 @@ class RSSSM(HSSMBase):
             f"Switching parameters: {', '.join(self.switching_params) or 'none'}",
             f"Shared parameters: {', '.join(shared) or 'none'}",
             f"Pooling: {pooling}",
+            "Initial distribution: "
+            + _describe_initial_distribution(
+                self.model_config.initial_distribution, self.K
+            ),
             (
                 f"Ordering anchor: {anchor.name} ({anchor.direction})"
                 if anchor is not None
