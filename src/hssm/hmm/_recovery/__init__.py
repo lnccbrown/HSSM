@@ -13,10 +13,13 @@ public API.
 
 from .gates import (
     GATE_THRESHOLDS,
+    chain_shift_intervals,
     convergence_report,
+    flips_against_truth,
     gate_report,
     label_flips,
     person_draws,
+    posterior_summary,
     recovery_report,
 )
 from .simulator import (
@@ -43,11 +46,14 @@ __all__ = [
     "TARGET_SIZE",
     "RecoveryPopulation",
     "RecoveryTruth",
+    "chain_shift_intervals",
     "convergence_report",
     "count_of",
+    "flips_against_truth",
     "gate_report",
     "label_flips",
     "person_draws",
+    "posterior_summary",
     "recovery_report",
     "simulate_regime_paths",
     "simulate_rsssm_population",

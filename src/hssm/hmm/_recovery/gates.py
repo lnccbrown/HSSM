@@ -178,6 +178,47 @@ def convergence_report(
     return out
 
 
+def _shift(draws: np.ndarray) -> np.ndarray:
+    """Return ``x(n, 1) - x(n, 0)`` from draws ``(chain, draw, N, 2)``.
+
+    Draws ``(chain, draw, 2)`` of one value shared by everybody count as one
+    person.
+    """
+    draws = np.asarray(draws, dtype=float)
+    if draws.ndim == 3:
+        draws = draws[:, :, None, :]
+    if draws.ndim != 4 or draws.shape[-1] != 2:
+        raise ValueError(
+            f"Draws must have shape (chain, draw, N, 2), got {draws.shape}."
+        )
+    return draws[..., 1] - draws[..., 0]  # (chain, draw, N)
+
+
+def chain_shift_intervals(draws: np.ndarray, prob: float = 0.90) -> dict[str, Any]:
+    """Return each chain's mean and ``prob`` interval of ``x(n, 1) - x(n, 0)``.
+
+    Parameters
+    ----------
+    draws
+        Draws, shape ``(chain, draw, N, 2)`` (or ``(chain, draw, 2)``).
+    prob
+        Probability of the equal-tailed intervals.
+
+    Returns
+    -------
+    dict
+        ``mean``, ``lo`` and ``hi``, each a ``(chain, N)`` nested list.
+    """
+    shift = _shift(draws)
+    tail = (1.0 - prob) / 2.0
+    return {
+        "prob": prob,
+        "mean": shift.mean(axis=1).tolist(),
+        "lo": np.quantile(shift, tail, axis=1).tolist(),
+        "hi": np.quantile(shift, 1.0 - tail, axis=1).tolist(),
+    }
+
+
 def label_flips(a_draws: np.ndarray, prob: float = 0.90) -> list[int]:
     """Return the people whose chains disagree on the sign of a's shift.
 
@@ -195,20 +236,75 @@ def label_flips(a_draws: np.ndarray, prob: float = 0.90) -> list[int]:
         People for which at least one chain's interval for ``a(n, 1) - a(n,
         0)`` lies above zero and another chain's lies below zero.
     """
-    a_draws = np.asarray(a_draws, dtype=float)
-    if a_draws.ndim == 3:
-        a_draws = a_draws[:, :, None, :]
-    if a_draws.ndim != 4 or a_draws.shape[-1] != 2:
-        raise ValueError(
-            f"a_draws must have shape (chain, draw, N, 2), got {a_draws.shape}."
-        )
-    shift = a_draws[..., 1] - a_draws[..., 0]  # (chain, draw, N)
+    shift = _shift(a_draws)
     tail = (1.0 - prob) / 2.0
     lo = np.quantile(shift, tail, axis=1)  # (chain, N)
     hi = np.quantile(shift, 1.0 - tail, axis=1)
     above = (lo > 0).any(axis=0)
     below = (hi < 0).any(axis=0)
     return [int(n) for n in np.flatnonzero(above & below)]
+
+
+def flips_against_truth(
+    draws: np.ndarray, true_shift: np.ndarray, prob: float = 0.90
+) -> dict[str, Any]:
+    """Compare the posterior sign of ``x(n, 1) - x(n, 0)`` with the truth.
+
+    Parameters
+    ----------
+    draws
+        Draws, shape ``(chain, draw, N, 2)`` (or ``(chain, draw, 2)``).
+    true_shift
+        The true ``x(n, 1) - x(n, 0)``, shape ``(N,)``.
+    prob
+        Probability of the equal-tailed interval, over all chains.
+
+    Returns
+    -------
+    dict
+        ``flipped``: people whose interval excludes zero on the side opposite
+        to the true sign; ``prob_sign_as_truth``: per person, the posterior
+        probability that the shift has the true sign.
+    """
+    shift = _shift(draws)
+    flat = shift.reshape(-1, shift.shape[-1])  # (S, N)
+    true_sign = np.sign(np.broadcast_to(np.asarray(true_shift, float), flat.shape[1:]))
+    tail = (1.0 - prob) / 2.0
+    lo, hi = np.quantile(flat, [tail, 1.0 - tail], axis=0)
+    flipped = ((true_sign > 0) & (hi < 0)) | ((true_sign < 0) & (lo > 0))
+    return {
+        "prob": prob,
+        "flipped": [int(n) for n in np.flatnonzero(flipped)],
+        "prob_sign_as_truth": (np.sign(flat) == true_sign).mean(axis=0).tolist(),
+    }
+
+
+def posterior_summary(
+    idata: Any,
+    truth: RecoveryTruth,
+    blocks: Sequence[str] = RECOVERY_BLOCKS,
+    probs: Sequence[float] = (0.005, 0.05, 0.5, 0.95, 0.995),
+) -> dict[str, dict[str, Any]]:
+    """Return per-person posterior means and quantiles next to the truth.
+
+    Enough to recompute coverage at 90% or 99% and RMSE without the
+    posterior. Each entry is a nested list shaped like the truth (a global
+    node is broadcast to every person, as in :func:`person_draws`).
+    """
+    post = _posterior(idata)
+    out: dict[str, dict[str, Any]] = {}
+    for name in blocks:
+        true = _truth_block(truth, name)
+        try:
+            x = person_draws(post, name, true.shape)
+        except KeyError:
+            continue
+        flat = x.reshape((-1,) + true.shape)
+        qs = np.quantile(flat, probs, axis=0)
+        out[name] = {"truth": true.tolist(), "mean": flat.mean(axis=0).tolist()}
+        for p, q in zip(probs, qs):
+            out[name][f"q{p:g}"] = q.tolist()
+    return out
 
 
 def _rmse(estimate: np.ndarray, truth: np.ndarray) -> float:
@@ -228,9 +324,9 @@ def recovery_report(
     """Return each block's RMSE of posterior means and its interval coverage.
 
     Coverage is of equal-tailed ``prob`` intervals, reported as a count next to
-    the fraction (one value moves a block of 40 by 2.5 points). Blocks whose
-    node is missing from the posterior (a parameter that was fixed) are
-    skipped.
+    the fraction (one value moves a block of 40 by 2.5 points), and also of
+    99% intervals (``n_covered_99``). Blocks whose node is missing from the
+    posterior (a parameter that was fixed) are skipped.
 
     Under ``"v"`` it also reports the drift gap ``v(n, 1) - v(n, 0)`` of the
     small-gap people: its RMSE, its coverage and the posterior means.
@@ -246,7 +342,7 @@ def recovery_report(
             continue
         flat = x.reshape((-1,) + true.shape)
         mean = flat.mean(axis=0)
-        lo, hi = np.quantile(flat, [tail, 1.0 - tail], axis=0)
+        lo, hi, lo99, hi99 = np.quantile(flat, [tail, 1.0 - tail, 0.005, 0.995], axis=0)
         covered = (true >= lo) & (true <= hi)
         rec: dict[str, Any] = {
             "rmse": _rmse(mean, true),
@@ -254,6 +350,7 @@ def recovery_report(
             "n_values": int(covered.size),
             "coverage": float(covered.mean()),
             "uncovered": [list(map(int, i)) for i in np.argwhere(~covered)],
+            "n_covered_99": int(((true >= lo99) & (true <= hi99)).sum()),
         }
         if true.ndim == 2:
             rec["rmse_per_regime"] = [
@@ -317,14 +414,33 @@ def gate_report(
     dict
         ``convergence``, ``label_flips_a``, ``recovery``, ``gates`` (each with
         its value, threshold and pass, ``None`` when it does not apply) and
-        ``pass`` (all applicable gates pass).
+        ``pass`` (all applicable gates pass). For recomputing other gate
+        definitions without the posterior, it also holds ``diagnostics`` (bulk
+        and tail ESS and R-hat of every element of the judged nodes),
+        ``shifts`` (for v and a: each chain's interval of ``x(n, 1) - x(n,
+        0)``, and the posterior sign against the truth) and
+        ``posterior_summary`` (per-person means and quantiles next to the
+        truth).
     """
     th = GATE_THRESHOLDS
+    prob = th["interval_prob"]
     conv = convergence_report(idata, group_vars, person_vars)
     post = _posterior(idata)
     flips = label_flips(person_draws(post, "a", truth.a.shape)) if "a" in post else []
     blocks = list(dict.fromkeys([*coverage_blocks, *rmse_only_blocks]))
-    rec = recovery_report(idata, truth, blocks=blocks, prob=th["interval_prob"])
+    rec = recovery_report(idata, truth, blocks=blocks, prob=prob)
+    shifts: dict[str, Any] = {}
+    for name in ("v", "a"):
+        if name in post:
+            draws = person_draws(post, name, getattr(truth, name).shape)
+            true = getattr(truth, name)
+            shifts[name] = {
+                "chain_intervals": chain_shift_intervals(draws, prob),
+                "flips_between_chains": label_flips(draws, prob),
+                "against_truth": flips_against_truth(
+                    draws, true[:, 1] - true[:, 0], prob
+                ),
+            }
 
     gates: dict[str, dict[str, Any]] = {}
     gates["divergences"] = _gate(
@@ -389,4 +505,10 @@ def gate_report(
         "person_vars": list(person_vars),
         "coverage_blocks": list(coverage_blocks),
         "rmse_only_blocks": list(rmse_only_blocks),
+        "diagnostics": {
+            "group": _diagnostic_rows(post, group_vars),
+            "person": _diagnostic_rows(post, person_vars),
+        },
+        "shifts": shifts,
+        "posterior_summary": posterior_summary(idata, truth, blocks=blocks),
     }

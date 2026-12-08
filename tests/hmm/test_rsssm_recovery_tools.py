@@ -23,10 +23,13 @@ from hssm.hmm._recovery import (
     SLOW_TEST_SIZE,
     TARGET_SIZE,
     RecoveryPopulation,
+    chain_shift_intervals,
     count_of,
+    flips_against_truth,
     gate_report,
     label_flips,
     person_draws,
+    posterior_summary,
     recovery_report,
     simulate_regime_paths,
     simulate_rsssm_population,
@@ -530,3 +533,71 @@ def test_gate_report_without_group_or_person_nodes(small_truth):
     assert report["gates"]["group_rhat"]["pass"] is True
     assert report["label_flips_a"] == []  # no a in the posterior
     assert "coverage_a" not in report["gates"]
+
+
+def test_shifts_per_chain_and_against_the_truth():
+    rng = np.random.default_rng(5)
+    C, D = 3, 400
+    x = np.empty((C, D, 3, 2))
+    x[..., 0] = 0.0
+    x[:, :, 0, 1] = 0.5 + 0.05 * rng.standard_normal((C, D))  # sure, positive
+    x[:, :, 1, 1] = -0.5 + 0.05 * rng.standard_normal((C, D))  # sure, negative
+    x[:, :, 2, 1] = 0.0 + 0.5 * rng.standard_normal((C, D))  # unsure
+    intervals = chain_shift_intervals(x)
+    assert np.shape(intervals["lo"]) == np.shape(intervals["hi"]) == (C, 3)
+    assert np.all(np.asarray(intervals["lo"])[:, 0] > 0)
+    assert np.all(np.asarray(intervals["hi"])[:, 1] < 0)
+
+    # True shifts all positive: person 1 is flipped, person 2 is merely unsure.
+    against = flips_against_truth(x, np.array([0.4, 0.4, 0.4]))
+    assert against["flipped"] == [1]
+    p_sign = np.asarray(against["prob_sign_as_truth"])
+    assert p_sign[0] == 1.0 and p_sign[1] == 0.0 and 0.3 < p_sign[2] < 0.7
+    # A negative true shift: person 0 is flipped instead.
+    assert flips_against_truth(x, np.array([-0.4, -0.4, 0.4]))["flipped"] == [0]
+
+
+def test_posterior_summary_and_99_coverage(small_truth):
+    rng = np.random.default_rng(6)
+    t = small_truth
+    fit = _fit_like(
+        {"a": _draws_around(t.a, 0.05, rng), "z": _draws_around(t.z[0], 0.01, rng)}
+    )
+    summary = posterior_summary(fit, t, blocks=("a", "z", "t"))
+    assert set(summary) == {"a", "z"}  # no t in the posterior
+    assert set(summary["a"]) == {
+        "truth",
+        "mean",
+        "q0.005",
+        "q0.05",
+        "q0.5",
+        "q0.95",
+        "q0.995",
+    }
+    np.testing.assert_allclose(summary["a"]["truth"], t.a)
+    assert np.shape(summary["z"]["mean"]) == (10,)  # a global z, per person
+    lo, hi = np.asarray(summary["a"]["q0.005"]), np.asarray(summary["a"]["q0.995"])
+    rec = recovery_report(fit, t, blocks=("a",))
+    assert rec["a"]["n_covered_99"] == int(((t.a >= lo) & (t.a <= hi)).sum())
+    assert rec["a"]["n_covered_99"] >= rec["a"]["n_covered"]
+
+
+def test_gate_report_keeps_what_other_gate_definitions_need(small_truth):
+    rng = np.random.default_rng(7)
+    t = small_truth
+    draws = {
+        name: _draws_around(getattr(t, name), 0.05, rng)
+        for name in ("v", "a", "z", "t")
+    }
+    draws["P"] = _draws_around(t.P[0], 0.01, rng)
+    report = gate_report(
+        _fit_like(draws), t, group_vars=["P"], person_vars=["v", "a", "z", "t"]
+    )
+    assert len(report["diagnostics"]["person"]) == 60
+    assert len(report["diagnostics"]["group"]) == 4
+    for name in ("v", "a"):
+        shift = report["shifts"][name]
+        assert np.shape(shift["chain_intervals"]["lo"]) == (4, 10)
+        assert shift["flips_between_chains"] == []
+        assert shift["against_truth"]["flipped"] == []
+    assert set(report["posterior_summary"]) == {"v", "a", "z", "t", "p_stay"}
