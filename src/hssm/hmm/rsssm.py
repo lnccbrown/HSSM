@@ -41,6 +41,7 @@ from .specs import (
     DirichletInitialDistribution,
     FixedInitialDistribution,
     NoPooling,
+    StationaryInitialDistribution,
     StickyDirichlet,
     UniformInitialDistribution,
     resolve_initial_distribution,
@@ -48,7 +49,7 @@ from .specs import (
     resolve_pooling,
     resolve_transition_prior,
 )
-from .utils import pad_and_align_to_T_max
+from .utils import pad_and_align_to_T_max, stationary_distribution
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -202,9 +203,27 @@ class RSSSM(HSSMBase):
     model_config
         Pre-built ``RSSSMConfig`` (advanced path).  Mutually exclusive with the
         granular args above.
-    transition_prior, initial_distribution, ordering, pooling
+    transition_prior, ordering, pooling
         Spec inputs (dataclass, HSSM-style dict, or shorthand) for the Markov
         chain structure and label-switching.
+    initial_distribution
+        The distribution ``pi0`` of each participant's first regime:
+
+        - ``"uniform"`` (the default, also ``None``): ``1 / K`` per regime.
+        - ``"stationary"``: the stationary distribution of the transition
+          matrix, ``pi0 P = pi0``, the long-run share of trials in each
+          regime; one ``pi0`` for a global ``P``, one per participant for a
+          per-participant ``P``.  It adds no parameters and is exposed as the
+          deterministic ``pi0``.  It assumes the session starts in
+          equilibrium, as if the regime chain had already been running; a
+          warm-up phase, in which early trials favour one regime, breaks that
+          assumption.
+        - A fixed length-K vector (e.g. ``[0.8, 0.2]``).
+        - ``{"name": "Dirichlet", "alpha": ...}`` (or a ``bmb.Prior``): an
+          estimable global ``pi0``, informed only by each participant's
+          first trial.
+
+        A spec dataclass from :mod:`hssm.hmm.specs` is also accepted.
     loglik_kind
         ``"analytical"`` (Phase 2) or ``"approx_differentiable"`` (Phase 3).
     participant_col
@@ -796,7 +815,7 @@ class RSSSM(HSSMBase):
             log_P = pt.log(P)
 
             # --- initial distribution pi0 (K,) ---
-            log_pi0 = self._make_log_pi0(cfg.initial_distribution, K)
+            log_pi0 = self._make_log_pi0(cfg.initial_distribution, K, P)
 
             # --- SSM parameters (switching / shared / fixed) ---
             param_values: dict[str, pt.TensorVariable] = {}
@@ -830,14 +849,24 @@ class RSSSM(HSSMBase):
 
         return model
 
-    def _make_log_pi0(self, spec, K: int) -> pt.TensorVariable:
-        """Create the log initial-state distribution node."""
+    def _make_log_pi0(self, spec, K: int, P: pt.TensorVariable) -> pt.TensorVariable:
+        """Create the log initial-state distribution node.
+
+        ``P`` is the transition matrix, ``(K, K)`` or per participant
+        ``(N, K, K)``; only the stationary option reads it, and then gives
+        ``pi0`` of shape ``(K,)`` or ``(N, K)``.
+        """
         if isinstance(spec, UniformInitialDistribution):
             return pt.as_tensor_variable(np.log(spec.pi0_value(K)))
         if isinstance(spec, FixedInitialDistribution):
             return pt.as_tensor_variable(np.log(spec.pi0_value(K)))
         if isinstance(spec, DirichletInitialDistribution):
             pi0 = pm.Dirichlet("pi0", a=spec.concentration(K), shape=(K,))
+            return pt.log(pi0)
+        if isinstance(spec, StationaryInitialDistribution):
+            # A function of P, not a parameter: exposed so that the posterior
+            # shows the starting distribution the fit used.
+            pi0 = pm.Deterministic("pi0", stationary_distribution(P))
             return pt.log(pi0)
         raise TypeError(f"Unsupported initial_distribution spec {type(spec)!r}.")
 

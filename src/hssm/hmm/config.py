@@ -64,6 +64,9 @@ class RSSSMConfig(BaseModelConfig):
         The (resolved) transition-matrix prior spec.
     initial_distribution
         The (resolved) initial-state distribution spec.  Defaults to uniform.
+        ``StationaryInitialDistribution`` sets ``pi0`` to the stationary
+        distribution of ``P``, which assumes each session starts in
+        equilibrium (see its docstring).
     ordering
         The (resolved) label-switching spec.  Defaults to ``AutoOrdering``.
     pooling

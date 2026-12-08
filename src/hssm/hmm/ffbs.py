@@ -36,7 +36,12 @@ from scipy.special import softmax
 from .likelihoods.builder import build_log_emission
 from .likelihoods.forward import forward_filter
 from .rsssm import _is_fixed_scalar
-from .specs import DirichletInitialDistribution, NoPooling
+from .specs import (
+    DirichletInitialDistribution,
+    NoPooling,
+    StationaryInitialDistribution,
+)
+from .utils import stationary_distribution
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -133,16 +138,25 @@ def _draw_param_value(model: RSSSM, name: str, posterior, chain: int, draw: int)
 
 
 def _log_pi0_for_draw(model: RSSSM, posterior, chain: int, draw: int) -> np.ndarray:
-    """Log initial-state distribution for one draw.
+    """Log initial-state distribution for one draw: ``(K,)`` or ``(N, K)``.
 
-    Uses the posterior ``pi0`` when it is estimable, otherwise the fixed config
-    vector — FFBS must use the same ``pi0`` the model was fit with (a hardcoded
-    uniform would be inconsistent with an estimable or fixed-non-uniform pi0).
+    Uses the posterior ``pi0`` when it is estimable, the stationary
+    distribution of the draw's ``P`` under ``initial_distribution=
+    "stationary"`` (one per participant when ``P`` is per participant), and
+    otherwise the fixed config vector — FFBS must use the same ``pi0`` the
+    model was fit with (a hardcoded uniform would be inconsistent with an
+    estimable or fixed-non-uniform pi0).
     """
     K = model.K
     init = model.model_config.initial_distribution
     if isinstance(init, DirichletInitialDistribution):
         pi0 = np.asarray(posterior["pi0"].values[chain, draw], dtype=float)
+    elif isinstance(init, StationaryInitialDistribution):
+        # Recomputed from P, as the sampler did, rather than read from the
+        # `pi0` deterministic, which a posterior built or subset by hand may
+        # lack.
+        P = np.asarray(posterior["P"].values[chain, draw], dtype=float)
+        pi0 = stationary_distribution(P)
     else:
         pi0 = np.asarray(init.pi0_value(K), dtype=float)
     # The 1e-300 floor keeps a fixed pi0 with an exact-zero entry finite in this

@@ -164,11 +164,33 @@ class DirichletInitialDistribution:
         return alpha
 
 
+@dataclass
+class StationaryInitialDistribution:
+    """Initial-state distribution set to the stationary distribution of ``P``.
+
+    ``pi0`` solves ``pi0 P = pi0``: the long-run share of trials in each
+    regime.  It adds no parameters.  A global ``P`` gives one ``pi0``; a
+    per-participant ``P`` of shape ``(N, K, K)`` gives one per participant.
+    The model exposes it as the deterministic ``pi0``.
+
+    This assumes each participant's session starts in equilibrium, i.e. that
+    the regime chain has already run long enough to forget where it started.
+    A warm-up phase breaks that assumption: if early trials favour one regime
+    (say, everyone starts attentive), the first trial's regime is not drawn
+    from the stationary distribution.  Use ``"uniform"``, a fixed vector, or an
+    estimable Dirichlet ``pi0`` there instead.
+    """
+
+
 InitialDistributionSpec = Union[
     UniformInitialDistribution,
     FixedInitialDistribution,
     DirichletInitialDistribution,
+    StationaryInitialDistribution,
 ]
+
+# The string shorthands `initial_distribution` accepts.
+_INITIAL_DISTRIBUTION_NAMES = ("uniform", "stationary")
 
 
 # ---------------------------------------------------------------------------
@@ -281,18 +303,29 @@ def resolve_initial_distribution(
 ) -> InitialDistributionSpec:
     """Normalise a user initial-distribution input into a spec dataclass.
 
-    Accepts ``None`` / ``"uniform"`` (uniform default), a spec dataclass, an
-    HSSM-style ``{"name": "Dirichlet", "alpha": ...}`` dict / ``bmb.Prior``
-    (estimable), or a fixed vector (list / ``np.ndarray``).
+    Accepts ``None`` / ``"uniform"`` (uniform default), ``"stationary"`` (the
+    stationary distribution of ``P``), a spec dataclass, an HSSM-style
+    ``{"name": "Dirichlet", "alpha": ...}`` dict / ``bmb.Prior`` (estimable),
+    or a fixed vector (list / ``np.ndarray``).  Any other string raises
+    ``ValueError``.
     """
     if spec is None or (isinstance(spec, str) and spec == "uniform"):
         return UniformInitialDistribution()
+    if isinstance(spec, str):
+        if spec == "stationary":
+            return StationaryInitialDistribution()
+        raise ValueError(
+            f"Unknown initial_distribution {spec!r}; use one of "
+            f"{', '.join(repr(n) for n in _INITIAL_DISTRIBUTION_NAMES)}, a fixed "
+            "vector, a Dirichlet prior dict, or a spec dataclass."
+        )
     if isinstance(
         spec,
         (
             UniformInitialDistribution,
             FixedInitialDistribution,
             DirichletInitialDistribution,
+            StationaryInitialDistribution,
         ),
     ):
         return spec
@@ -304,7 +337,8 @@ def resolve_initial_distribution(
         return FixedInitialDistribution(pi0=spec)
     raise TypeError(
         f"Unsupported initial_distribution input of type {type(spec)!r}. Provide "
-        '"uniform", a fixed vector, a Dirichlet prior dict, or a spec dataclass.'
+        '"uniform", "stationary", a fixed vector, a Dirichlet prior dict, or a '
+        "spec dataclass."
     )
 
 
