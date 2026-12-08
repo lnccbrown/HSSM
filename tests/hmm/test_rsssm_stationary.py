@@ -469,8 +469,8 @@ def _sticky_point(model):
     """The initial point with stays near 1, unevenly across rows.
 
     Row k's logits are its gap on the diagonal and 0 to -3 elsewhere; the gaps
-    25, 29 and 32 give switch probabilities of about 1e-11 to 1e-15 that
-    differ from row to row, so that pi0 is not uniform.
+    25, 29 and 32 give switch probabilities of 3e-15 to 3e-12 that differ
+    from row to row, so that pi0 is not uniform.
     """
     point = model.pymc_model.initial_point()
     K = model.K
