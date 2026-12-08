@@ -1,0 +1,218 @@
+{
+ "tag": "independent-Pperson_seed1",
+ "variant": "indep_a",
+ "settings": {
+  "seed": 1,
+  "variant": "indep_a",
+  "lapse": false,
+  "p_outlier": 0.05,
+  "priors": "hddm_mm",
+  "N": 20,
+  "T": 300,
+  "draws": 1000,
+  "tune": 1000,
+  "chains": 4,
+  "backend": "numba",
+  "suffix": ""
+ },
+ "model": {
+  "pooling": "partial",
+  "a_form": "independent",
+  "P_form": "person",
+  "lapse": false,
+  "priors": "hddm_mm"
+ },
+ "seconds_compile": 34.2,
+ "minutes_sample": 15.76,
+ "truth_summary": {
+  "small_gap_people": [
+   4,
+   11,
+   13,
+   15
+  ],
+  "n_lapses": 0,
+  "n_trials_faster_than_t": 0
+ },
+ "gates": {
+  "divergences": 0,
+  "mean_tree_depth": 5.0095,
+  "mean_leapfrog_steps": 33.764,
+  "group": {
+   "max_rhat": 1.014313974811456,
+   "min_ess_bulk": 423.13850768763206,
+   "min_ess_tail": 363.20084960263614,
+   "worst": [
+    {
+     "param": "sd_a[1]",
+     "ess_bulk": 423.13850768763206,
+     "ess_tail": 363.20084960263614,
+     "r_hat": 1.0074877742427208
+    },
+    {
+     "param": "mu_g",
+     "ess_bulk": 609.302075944714,
+     "ess_tail": 854.4581375518869,
+     "r_hat": 1.014313974811456
+    },
+    {
+     "param": "tau[0]",
+     "ess_bulk": 786.446117830274,
+     "ess_tail": 1227.9254082076368,
+     "r_hat": 1.0048261006287156
+    }
+   ]
+  },
+  "person": {
+   "min_ess": 769.1773160761178,
+   "max_rhat": 1.004213604192704,
+   "frac_rhat_gt_1.02": 0.0,
+   "n_values": 160
+  },
+  "label_flips_a": [],
+  "pass": {
+   "no_divergences": true,
+   "group_rhat<=1.01": false,
+   "group_ess>=1000": false,
+   "person_ess>=400": true,
+   "person_rhat<=1.05": true,
+   "person_frac_rhat>1.02<=5%": true,
+   "no_label_flips_a": true
+  }
+ },
+ "recovery": {
+  "v": {
+   "rmse": 0.1877604802048358,
+   "coverage90": 0.825,
+   "rmse_regime0": 0.1469288698275351,
+   "rmse_regime1": 0.22117844168160766,
+   "gap_rmse_small_gap_people": 0.4433484620758054,
+   "gap_post_mean_small_gap_people": [
+    0.7150208339610271,
+    0.5353101694457859,
+    0.8797430117031754,
+    0.7717163418993965
+   ]
+  },
+  "a": {
+   "rmse": 0.11447039361869525,
+   "coverage90": 0.825,
+   "rmse_regime0": 0.07094840152559194,
+   "rmse_regime1": 0.14551036509954002
+  },
+  "z": {
+   "rmse": 0.02741503746798189,
+   "coverage90": 0.85
+  },
+  "t": {
+   "rmse": 0.026699268801180915,
+   "coverage90": 0.95
+  },
+  "p_stay": {
+   "rmse": 0.02934349773865692,
+   "coverage90": 0.975,
+   "rmse_regime0": 0.03780926870776443,
+   "rmse_regime1": 0.017103827608497255
+  }
+ },
+ "group_recovery": {
+  "mu_v0": {
+   "true": 0.5,
+   "mean": 0.4498,
+   "q05": 0.3507,
+   "q95": 0.5501,
+   "covered": true
+  },
+  "sd_v0": {
+   "true": 0.3,
+   "mean": 0.1969,
+   "q05": 0.1147,
+   "q95": 0.294,
+   "covered": false
+  },
+  "mu_g": {
+   "true": 0.4054651081081644,
+   "mean": 0.2174,
+   "q05": 0.0247,
+   "q95": 0.3973,
+   "covered": false
+  },
+  "sd_g": {
+   "true": 0.3,
+   "mean": 0.4555,
+   "q05": 0.3298,
+   "q95": 0.6224,
+   "covered": false
+  },
+  "mu_z": {
+   "true": 0.1,
+   "mean": 0.1071,
+   "q05": 0.0252,
+   "q95": 0.192,
+   "covered": true
+  },
+  "sd_z": {
+   "true": 0.2,
+   "mean": 0.1598,
+   "q05": 0.0915,
+   "q95": 0.2394,
+   "covered": true
+  },
+  "mu_t": {
+   "true": -1.2039728043259361,
+   "mean": -1.2321,
+   "q05": -1.3265,
+   "q95": -1.1426,
+   "covered": true
+  },
+  "sd_t": {
+   "true": 0.2,
+   "mean": 0.2124,
+   "q05": 0.1469,
+   "q95": 0.2985,
+   "covered": true
+  },
+  "m_stay": {
+   "true": [
+    2.2,
+    2.9
+   ],
+   "mean": [
+    1.9417,
+    2.8766
+   ],
+   "q05": [
+    1.6613,
+    2.6027
+   ],
+   "q95": [
+    2.2282,
+    3.1754
+   ],
+   "covered": true
+  },
+  "tau": {
+   "true": [
+    0.5,
+    0.5
+   ],
+   "mean": [
+    0.3039,
+    0.5169
+   ],
+   "q05": [
+    0.0256,
+    0.1762
+   ],
+   "q95": [
+    0.742,
+    0.8507
+   ],
+   "covered": true
+  }
+ },
+ "t_vs_min_rt": {
+  "max_t_draw_minus_min_rt": -0.03519680582062973,
+  "frac_draws_with_some_rt_below_t": 0.0
+ }
+}
