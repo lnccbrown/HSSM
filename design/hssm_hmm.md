@@ -1264,8 +1264,10 @@ Two lessons from the spike:
 
 - **Scope:** a `nutpie` extra (`nutpie>=0.16.10,<1`, PyMC's own minimum), and `hssm[nutpie]` in the `dev` group, so that CI and the notebook checks have it (tests run `uv sync`, notebooks `uv sync --group notebook`; both include `dev`). nutpie 0.16.11 requires `arviz>=0.23,<2.0`.
 - **New options:** none in the API; `nuts_sampler="nutpie"` already passes through to `pm.sample`.
+- **Side effect:** with nutpie installed, PyMC 6.4 runs `pm.sample()` with `nuts_sampler` unset on nutpie (a pure-NUTS model, `init="auto"`, the default Numba linker; `pymc/sampling/mcmc.py`). `HSSM.sample` and `RSSSM.sample` pass the sampler, and no test calls `pm.sample` directly. The bare calls are in the docs: `docs/tutorials/pymc.ipynb` (cells 7, 11, 20, 22 and 25) and `main_tutorial_scenic_route` (one call, line 2792 of the `.py`, and its notebook). PR 2 pins `nuts_sampler="pymc"` there, so they keep today's sampler, and its changelog item states the side effect.
+- **Notebook checks:** dispatch `check_notebooks.yml` on the branch with `notebook_path` set to each of those two notebooks; notebooks do not run on PRs.
 - **Fast tests:** a smoke test with the analytical likelihood and with a LAN on `backend="pytensor"`. A LAN on `backend="jax"` runs under nutpie's JAX backend, or is rejected with a clear error (math §6).
-- **Slow tests:** the tutorial model's posterior under nutpie agrees with numpyro's within Monte Carlo error.
+- **Slow tests:** the tutorial model's posterior under nutpie agrees with numpyro's within Monte Carlo error; allowance 1.5 min.
 - **Changelog:** a dependency-changes item.
 
 #### PR 3 — Pooling v
