@@ -80,10 +80,9 @@ class _EqualitySpoof:
                     "formula": "invalid_formula",
                 }
             ],
-            # RHS-only shorthand is normalised to ``v ~ invalid_formula`` before
-            # the design matrices are built, so the unknown column surfaces as a
-            # pandas ``KeyError`` from formulae (pandas 2 and 3 alike).
-            KeyError,
+            # RHS-only shorthand is normalised to ``v ~ invalid_formula``, so the
+            # unknown column is reported as a ValueError naming the parameter.
+            ValueError,
         ),
     ],
 )
@@ -99,6 +98,26 @@ def test_transform_params_general(data_ddm_reg, include, expected_exception):
         model_param_names = list(model.params.keys())
         assert model_param_names == param_names
         assert len(model.params) == 5
+
+
+def test_unknown_formula_column_names_term_and_param(data_ddm_reg):
+    """A formula term that names no column is reported with its parameter."""
+    with pytest.raises(ValueError, match=r"parameter `v` references 'not_a_col'"):
+        HSSM(data=data_ddm_reg, include=[{"name": "v", "formula": "v ~ not_a_col"}])
+
+
+def test_transform_key_error_is_not_reported_as_missing_column(data_ddm_reg):
+    """A KeyError raised inside a formula transform propagates unchanged."""
+
+    def lookup(x):
+        raise KeyError("level")
+
+    with pytest.raises(KeyError, match="level"):
+        HSSM(
+            data=data_ddm_reg,
+            include=[{"name": "v", "formula": "v ~ lookup(x)"}],
+            extra_namespace={"lookup": lookup},
+        )
 
 
 @pytest.mark.slow
