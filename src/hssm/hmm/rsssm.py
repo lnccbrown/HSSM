@@ -49,7 +49,7 @@ from .specs import (
     resolve_pooling,
     resolve_transition_prior,
 )
-from .utils import pad_and_align_to_T_max, stationary_distribution
+from .utils import log_stationary_distribution, pad_and_align_to_T_max
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -815,7 +815,7 @@ class RSSSM(HSSMBase):
             log_P = pt.log(P)
 
             # --- initial distribution pi0 (K,) ---
-            log_pi0 = self._make_log_pi0(cfg.initial_distribution, K, P)
+            log_pi0 = self._make_log_pi0(cfg.initial_distribution, K, log_P)
 
             # --- SSM parameters (switching / shared / fixed) ---
             param_values: dict[str, pt.TensorVariable] = {}
@@ -849,12 +849,14 @@ class RSSSM(HSSMBase):
 
         return model
 
-    def _make_log_pi0(self, spec, K: int, P: pt.TensorVariable) -> pt.TensorVariable:
+    def _make_log_pi0(
+        self, spec, K: int, log_P: pt.TensorVariable
+    ) -> pt.TensorVariable:
         """Create the log initial-state distribution node.
 
-        ``P`` is the transition matrix, ``(K, K)`` or per participant
+        ``log_P`` is the log transition matrix, ``(K, K)`` or per participant
         ``(N, K, K)``; only the stationary option reads it, and then gives
-        ``pi0`` of shape ``(K,)`` or ``(N, K)``.
+        ``log pi0`` of shape ``(K,)`` or ``(N, K)``.
         """
         if isinstance(spec, UniformInitialDistribution):
             return pt.as_tensor_variable(np.log(spec.pi0_value(K)))
@@ -864,10 +866,16 @@ class RSSSM(HSSMBase):
             pi0 = pm.Dirichlet("pi0", a=spec.concentration(K), shape=(K,))
             return pt.log(pi0)
         if isinstance(spec, StationaryInitialDistribution):
-            # A function of P, not a parameter: exposed so that the posterior
-            # shows the starting distribution the fit used.
-            pi0 = pm.Deterministic("pi0", stationary_distribution(P))
-            return pt.log(pi0)
+            # A function of P, not a parameter.  Computed on logs from `log_P`
+            # (a log-softmax once rewritten), so it and its gradient stay
+            # finite however rare the switches; `pi0` is exposed so that the
+            # posterior shows the starting distribution the fit used.
+            log_pi0 = log_stationary_distribution(log_P)
+            pm.Deterministic("pi0", pt.exp(log_pi0))
+            # In float64, as the uniform and fixed options' constant log pi0
+            # is, so that under floatX = float32 the forward pass runs in
+            # float64 whichever option is chosen.
+            return pt.cast(log_pi0, "float64")
         raise TypeError(f"Unsupported initial_distribution spec {type(spec)!r}.")
 
     def _make_param(
