@@ -298,6 +298,30 @@ def _select_draws(
     return [divmod(int(i), n_post) for i in flat]
 
 
+def _check_finite_terms(
+    log_c: np.ndarray, real: np.ndarray, draw_pairs: list[tuple[int, int]]
+) -> None:
+    """Raise if a draw's filter breaks down at a real trial.
+
+    ``log_c`` is the filter's ``(D, N, T)`` step log-normalisers for the draws
+    ``draw_pairs`` and ``real`` the ``(N, T)`` real-trial mask.  A non-finite
+    term (a NaN or infinite parameter value, a ``P`` with a negative or NaN
+    entry, an emission of -inf in every regime) leaves no regime probabilities
+    to sample from at that trial and every later one; 0.6.0's sampler raised
+    there too.
+    """
+    bad = ~np.isfinite(log_c) & real[None]
+    if bad.any():
+        i, n, t = np.argwhere(bad)[0]
+        chain, draw = draw_pairs[i]
+        raise ValueError(
+            f"Cannot draw regimes for posterior draw (chain {chain}, draw "
+            f"{draw}): participant {n}'s likelihood is not finite at trial {t} "
+            f"({log_c[i, n, t]}).  Check that draw's parameter values (a NaN or "
+            "infinite value, or a `P` whose rows are not probabilities)."
+        )
+
+
 def _uniforms_for_draws(
     rng: np.random.Generator, n_draws: int, lengths: np.ndarray, n_trials: int
 ) -> np.ndarray:
@@ -332,6 +356,7 @@ def infer_regimes(
     posterior = idata["posterior"].dataset
     K, N, T = model.K, model.n_participants, model.n_trials
     lengths = _participant_lengths(model)
+    real = model._mask > 0.5  # (N, T)
     rng = np.random.default_rng(seed)
 
     emission_fn, param_order = _compile_emission_fn(model)
@@ -343,9 +368,10 @@ def infer_regimes(
     start = 0
     for chunk in _chunks(draw_pairs, model):
         D = len(chunk)
-        (_, log_alpha), log_P = _filter_draws(
+        (log_c, log_alpha), log_P = _filter_draws(
             model, posterior, chunk, emission_fn, param_order, filter_fn
         )
+        _check_finite_terms(log_c, real, chunk)
         uniforms = _uniforms_for_draws(rng, D, lengths, T)
         s = _backward_sample(
             log_alpha.reshape(D * N, T, K),

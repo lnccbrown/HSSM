@@ -559,6 +559,23 @@ def test_padded_trials_stay_unassigned_with_per_person_P():
     assert np.isnan(freq[1, lengths[1] :]).all()
 
 
+def test_infer_regimes_rejects_a_draw_with_a_nan():
+    """A draw whose likelihood is not finite raises, naming it, as 0.6.0 did.
+
+    0.6.0's ``Generator.choice`` refused NaN probabilities.  The batched
+    sampler would instead draw regime 0 wherever they are NaN, so the filter's
+    terms are checked first.
+    """
+    model = _ragged_no_pooling_model()
+    idata = _posterior(model)
+    P = idata["posterior"]["P"].values.copy()
+    P[1, 2, 0, 1] = np.nan
+    idata["posterior"]["P"] = xr.DataArray(P, dims=idata["posterior"]["P"].dims)
+    match = r"\(chain 1, draw 2\): participant 0's likelihood is not finite at trial 1 "
+    with pytest.raises(ValueError, match=match):
+        model.infer_regimes(idata, n_draws=12, seed=0)
+
+
 def test_builder_passes_per_person_P_through():
     """The L3 builder accepts a per-participant (N, K, K) log P as is."""
     panel = make_panel(2, 20)
