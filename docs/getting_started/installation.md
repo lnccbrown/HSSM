@@ -62,6 +62,24 @@ pip install "hssm[tracking]"  # with pip
 
 See [Track fits with MLflow](../how_to/track_with_mlflow.md).
 
+### Install HSSM (with the nutpie sampler)
+
+To sample with [nutpie](https://github.com/pymc-devs/nutpie)
+(`model.sample(sampler="nutpie")`), install the `nutpie` extra, which pins the
+versions PyMC supports (`nutpie>=0.16.10,<1`):
+
+```bash
+uv add "hssm[nutpie]"       # or: uv pip install "hssm[nutpie]"
+pip install "hssm[nutpie]"  # with pip
+```
+
+nutpie compiles the model with Numba by default. For a likelihood that runs in
+JAX (`backend="jax"`), also pass `backend="jax"` to `sample()` so that nutpie
+compiles it with JAX. Once nutpie is installed, PyMC also runs a plain
+`pm.sample()` call that does not set `nuts_sampler` on nutpie instead of its own
+NUTS sampler; pass `nuts_sampler="pymc"` to keep PyMC's. `model.sample()` is not
+affected: HSSM always passes its sampler.
+
 ## Optional: a faster simulator backend (GSL + OpenMP)
 
 HSSM simulates through [`ssm-simulators`](https://github.com/lnccbrown/ssm-simulators),
@@ -148,14 +166,15 @@ packages installed for additional features such as sampling with `blackjax` or G
 for `JAX`. Please follow the instructions below if you need any of these additional
 features:
 
-### 1. Sampling with JAX through `numpyro`, `nutpie` or `blackjax`
+### 1. Sampling with `blackjax`
 
-JAX-based sampling is done through `numpyro`, `nutpie`, or `blackjax`. `numpyro` is installed as
+JAX-based sampling is done through `numpyro` or `blackjax`. `numpyro` is installed as
 a dependency by default. You need to have `blackjax` installed if you want to use the
-`blackjax` sampler.
+`blackjax` sampler. For nutpie, install the `nutpie` extra
+([above](#install-hssm-with-the-nutpie-sampler)).
 
 ```bash
-pip install blackjax nutpie
+pip install blackjax
 ```
 
 ### 2. Visualizing the model with `graphviz`

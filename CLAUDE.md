@@ -45,8 +45,9 @@ HSSM uses PEP 735 dependency groups alongside traditional optional-dependencies:
   - `cuda12`, `cuda13`: GPU-enabled JAX (e.g. `pip install hssm[cuda13]` or `uv sync --extra cuda13`)
   - `tracking`: MLflow experiment tracking (mlflow, pyarrow)
   - `inspect`: network-inspection plots, `hssm.plotting.plot_kde_vs_lan` / `plot_lan_manifold` (lanfactory, which pulls in torch). CI runs these tests in the `run_inspect_tests` job of `run_tests.yml`.
+  - `nutpie`: the nutpie NUTS sampler (`sampler="nutpie"` in `HSSM.sample`, `nuts_sampler="nutpie"` in `RSSSM.sample`); `nutpie>=0.16.10,<1`, PyMC's own bounds.
 - **Dependency groups** (`[dependency-groups]`):
-  - `dev` — pytest, ruff, mypy, pre-commit, coverage
+  - `dev` — pytest, ruff, mypy, pre-commit, coverage, plus the `tracking` and `nutpie` extras
   - `notebook` — jupyterlab, nbconvert, graphviz, bayesflow `>=2.0.12`, keras
   - `docs` — mkdocs-material, mkdocs-jupyter, mkdocstrings-python
 
@@ -134,3 +135,4 @@ Two separate skip mechanisms for notebooks:
   override. It remains a documentation/notebook dependency rather than a
   user-facing optional extra.
 - **Notebook kernels:** Some notebooks may have hardcoded kernel specs (e.g., `hssm-dev`). These should use `python3` instead.
+- **nutpie in the dev environment:** the `dev` group installs nutpie, so PyMC may run a `pm.sample()` call that leaves `nuts_sampler` unset on nutpie instead of its own NUTS. Pass `nuts_sampler="pymc"` wherever code calls `pm.sample` directly and needs PyMC's sampler; `HSSM.sample` and `RSSSM.sample` always pass theirs.
