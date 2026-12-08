@@ -3,7 +3,7 @@
 The expensive end-to-end recovery (sample -> infer_regimes -> accuracy) lives in
 ``test_rsssm_sampling.py``.  Here we validate the FFBS machinery deterministically:
 
-- the NumPy forward filter / backward sampler against *exact* forward-backward
+- the batched forward filter / backward sampler against *exact* forward-backward
   smoothing and against the pytensor forward marginal, and
 - the ``infer_regimes`` / ``compute_log_likelihood`` plumbing on a hand-built
   posterior (no sampling), including the ``arviz.loo`` hand-off.
@@ -26,8 +26,20 @@ from .conftest import simulate_hmm_ddm_data
 
 
 # ---------------------------------------------------------------------------
-# NumPy FFBS primitives vs. exact references
+# FFBS primitives vs. exact references
 # ---------------------------------------------------------------------------
+
+
+def _filter(log_lik, log_P, log_pi0):
+    """Run the compiled batched filter on one ``(T, K)`` sequence.
+
+    Returns its ``(T,)`` per-trial terms and ``(T, K)`` normalised log-forward
+    variables.
+    """
+    T, K = log_lik.shape
+    fn = ffbs._compile_filter_fn(K, T, with_alpha=True)
+    log_c, log_alpha = fn(log_lik[None], log_P[None], log_pi0[None], np.ones((1, T)))
+    return log_c[0], log_alpha[0]
 
 
 def _random_hmm(rng, K, T):
@@ -50,7 +62,7 @@ def test_ffbs_converges_to_exact_smoothing():
     K, T = 3, 6
     log_lik, log_P, log_pi0 = _random_hmm(rng, K, T)
 
-    log_alpha = ffbs._forward_filter(log_lik, log_P, log_pi0)
+    _, log_alpha = _filter(log_lik, log_P, log_pi0)
     # Exact backward messages: log_beta[t,k] = log p(y_{t+1:T} | s_t=k).
     log_beta = np.zeros((T, K))
     for t in range(T - 2, -1, -1):
@@ -59,11 +71,13 @@ def test_ffbs_converges_to_exact_smoothing():
     gamma = softmax(log_alpha + log_beta, axis=1)  # exact smoothing marginals
 
     n_samples = 20000
-    counts = np.zeros((T, K))
-    for _ in range(n_samples):
-        seq = ffbs._backward_sample(log_alpha, log_P, rng)
-        counts[np.arange(T), seq] += 1
-    freq = counts / n_samples
+    seqs = ffbs._backward_sample(
+        np.broadcast_to(log_alpha, (n_samples, T, K)),
+        np.broadcast_to(log_P, (n_samples, K, K)),
+        np.full(n_samples, T),
+        rng.random((n_samples, T)),
+    )
+    freq = (seqs[:, :, None] == np.arange(K)).mean(axis=0)
 
     assert np.max(np.abs(freq - gamma)) < 0.02
 
@@ -71,7 +85,7 @@ def test_ffbs_converges_to_exact_smoothing():
 def _brute_force_smoothing(log_lik, log_P, log_pi0):
     """Exact ``p(s_t=k | y)`` by enumerating all ``K**T`` regime paths.
 
-    Fully independent of ``ffbs._forward_filter`` — it shares no code with the
+    Fully independent of the filter in ``ffbs`` — it shares no code with the
     filter under test, so it pins the filter itself rather than validating it
     against its own output.
     """
@@ -95,9 +109,9 @@ def _brute_force_smoothing(log_lik, log_P, log_pi0):
 
 
 def test_forward_filter_smoothing_matches_brute_force():
-    """The NumPy filter's smoothing marginals match brute-force enumeration.
+    """The filter's smoothing marginals match brute-force enumeration.
 
-    Guards against a bug in ``_forward_filter`` that would otherwise also corrupt
+    Guards against a bug in the filter that would otherwise also corrupt
     the reference in ``test_ffbs_converges_to_exact_smoothing`` (which derives its
     ``gamma`` from the same filter).  Here ``gamma`` from ``alpha * beta`` is
     checked against an independent ``K**T`` path enumeration.
@@ -106,7 +120,7 @@ def test_forward_filter_smoothing_matches_brute_force():
     K, T = 3, 5
     log_lik, log_P, log_pi0 = _random_hmm(rng, K, T)
 
-    log_alpha = ffbs._forward_filter(log_lik, log_P, log_pi0)
+    _, log_alpha = _filter(log_lik, log_P, log_pi0)
     log_beta = np.zeros((T, K))
     for t in range(T - 2, -1, -1):
         for k in range(K):
@@ -117,14 +131,14 @@ def test_forward_filter_smoothing_matches_brute_force():
     assert np.max(np.abs(gamma_filter - gamma_brute)) < 1e-10
 
 
-def test_numpy_forward_filter_matches_pytensor_marginal():
-    """The NumPy filter's evidence equals the pytensor (scaled) forward marginal."""
+def test_filter_terms_sum_to_pytensor_marginal():
+    """The filter's per-trial terms sum to the pytensor (scaled) forward marginal."""
     rng = np.random.default_rng(1)
     K, T = 3, 50
     log_lik, log_P, log_pi0 = _random_hmm(rng, K, T)
 
-    log_alpha = ffbs._forward_filter(log_lik, log_P, log_pi0)
-    numpy_marginal = float(logsumexp(log_alpha[-1]))
+    log_c, _ = _filter(log_lik, log_P, log_pi0)
+    numpy_marginal = float(log_c.sum())
 
     pt_marginal = float(
         forward_log_marginal(
@@ -155,7 +169,7 @@ def _brute_force_log_marginal(log_lik, log_P, log_pi0):
 
 
 def test_per_trial_delta_matches_brute_force_and_sums_to_marginal():
-    """The production per-trial split (``ffbs._per_trial_delta``) is exact.
+    """The production per-trial split (the filter's step normalisers) is exact.
 
     Each ``delta_t`` must equal the one-step-ahead contribution
     ``log p(y_{1:t}) - log p(y_{1:t-1})`` with the prefix marginals enumerated
@@ -165,8 +179,7 @@ def test_per_trial_delta_matches_brute_force_and_sums_to_marginal():
     K, T = 2, 7
     log_lik, log_P, log_pi0 = _random_hmm(rng, K, T)
 
-    log_alpha = ffbs._forward_filter(log_lik, log_P, log_pi0)
-    delta = ffbs._per_trial_delta(log_alpha)
+    delta, _ = _filter(log_lik, log_P, log_pi0)
 
     logZ_ref = np.array(
         [_brute_force_log_marginal(log_lik[: t + 1], log_P, log_pi0) for t in range(T)]
