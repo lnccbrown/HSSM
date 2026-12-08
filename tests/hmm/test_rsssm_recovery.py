@@ -1,11 +1,15 @@
 """Slow recovery test for RSSSM on the recovery population (#957).
 
 v and a switch by regime, fitted with today's no pooling to the default
-population of ``hssm.hmm._recovery`` at the slow-test size: 6 people, 150
-trials, 2 chains x (500 tuning + 500 draws). At that size ESS is low, so the
-test checks recovery loosely (design §11.2) and never asserts the gate numbers:
-those come from the target-size runs of ``scripts/rsssm_recovery.py`` (20
-people, 300 trials, 4 x 1,000 draws).
+population of ``hssm.hmm._recovery``: 6 people, 100 trials, 2 chains x (500
+tuning + 500 draws). At that size ESS is low, so the test checks recovery
+loosely (design §11.2) and never asserts the gate numbers: those come from the
+target-size runs of ``scripts/rsssm_recovery.py`` (20 people, 300 trials,
+4 x 1,000 draws).
+
+The slow-test size is 150 trials, but in float64 that fit took 117-154 s in
+CI's slow job, over PR 1's allowance of 2.0 min; §11.2 then shortens the fit
+rather than loosening the assertion, so the test fits 100 trials.
 """
 
 from __future__ import annotations
@@ -29,14 +33,16 @@ from hssm.hmm._recovery import (
 pytestmark = pytest.mark.slow
 
 SEED = 1
+#: Trials per person: fewer than ``SLOW_TEST_SIZE``'s 150, to fit the allowance.
+N_TRIALS = 100
 
-# Twice the posterior-mean RMSE this fit gives in float64 (v 0.175, a 0.122,
-# z 0.032, t 0.022; numpyro 0.22, PyMC 6.4, JAX 0.12): a regression guard. It
-# covered v 12/12, a 12/12, z 6/6 and t 6/6, with 3 divergences and R-hat at
-# most 1.008. Giving everyone the population value scores a 0.300, z 0.061 and
-# t 0.029 on these data, so the bounds for z and t catch only gross
-# regressions; coverage is the recovery check.
-MAX_RMSE = {"v": 0.35, "a": 0.24, "z": 0.064, "t": 0.044}
+# Twice the posterior-mean RMSE this fit gives in float64 (v 0.354, a 0.170,
+# z 0.046, t 0.055; numpyro 0.22, PyMC 6.4, JAX 0.12): a regression guard. It
+# covered v 11/12, a 11/12, z 5/6 and t 5/6, with 3 divergences and R-hat at
+# most 1.016. Giving everyone the population value scores a 0.300, z 0.061 and
+# t 0.029 on these people, under the bounds for a, z and t, so those catch only
+# gross regressions; coverage is the recovery check.
+MAX_RMSE = {"v": 0.71, "a": 0.34, "z": 0.092, "t": 0.11}
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -57,7 +63,7 @@ def _float64():
 
 
 def test_no_pooling_recovers_v_and_a_switching():
-    """Today's no pooling on the default population, at the slow-test size.
+    """Today's no pooling on the default population, 6 people x 100 trials.
 
     Per block the model fits per person (v, a, z, t): at least half the values
     inside their equal-tailed 90% intervals, posterior-mean RMSE below
@@ -65,7 +71,9 @@ def test_no_pooling_recovers_v_and_a_switching():
     P varies by person, so P(stay) is not asserted. One of the 6 people has a
     small v gap (0.3). The coverage counts are logged.
     """
-    data, truth = simulate_rsssm_population(SEED, **SLOW_TEST_SIZE)
+    data, truth = simulate_rsssm_population(
+        SEED, SLOW_TEST_SIZE["n_participants"], N_TRIALS
+    )
     assert truth.small_gap_people == (2,)
     model = RSSSM(
         data=data, model="ddm", K=2, switching_params=["v", "a"], pooling="none"
