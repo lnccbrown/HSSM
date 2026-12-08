@@ -1,8 +1,11 @@
 """Slow sampling tests for RSSSM (parameter recovery).
 
-These actually run NUTS via numpyro and are marked ``slow`` (run with
-``pytest --runslow``).  They exercise the overridden ``sample()``
-surface and confirm parameter recovery on synthetic regime-switching data.
+These actually run NUTS via numpyro and are marked ``slow``.  There is no
+``--runslow`` flag: a plain ``pytest`` run includes them, ``pytest -m slow``
+runs only them and ``pytest -m "not slow"`` skips them.  They exercise the
+overridden ``sample()`` surface and confirm parameter recovery on synthetic
+regime-switching data.  Recovery on the population of ``hssm.hmm._recovery``
+is in ``test_rsssm_recovery.py``.
 
 Note on the tutorial regression: the *structural* bit-for-bit equivalence of
 RSSSM's likelihood to the hand-written tutorial is asserted deterministically in
