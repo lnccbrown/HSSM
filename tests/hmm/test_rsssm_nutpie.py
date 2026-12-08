@@ -9,8 +9,10 @@ backend (``backend="jax"`` in ``sample()``), where the gradient is checked too.
 On nutpie's Numba backend the JAX LAN op runs in Numba's object mode, as it does
 under PyMC's own NUTS: it works, but slowly (checked by hand; not tested here).
 
-The slow tests fit the tutorial model under nutpie and numpyro and compare the
-posteriors within Monte Carlo error.
+The slow tests fit the tutorial model under nutpie and compare its posterior
+with a long numpyro run, committed with its data in ``tests/fixtures``
+(``scripts/make_rsssm_nutpie_reference.py`` writes both), within Monte Carlo
+error.
 
 The LAN networks come from ``tests/fixtures`` rather than the Hugging Face Hub
 (#1061). Every test runs in float64, HSSM's default.
@@ -19,9 +21,12 @@ The LAN networks come from ``tests/fixtures`` rather than the Hugging Face Hub
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import re
+from pathlib import Path
 
 import arviz as az
 import jax
@@ -34,13 +39,7 @@ import pytest
 import hssm
 from hssm import RSSSM
 
-from .conftest import (
-    TUTORIAL_P,
-    TUTORIAL_PI0,
-    TUTORIAL_TRUE_PARAMS,
-    compiled_mode,
-    simulate_hmm_ddm_data,
-)
+from .conftest import TUTORIAL_TRUE_PARAMS, compiled_mode
 
 _logger = logging.getLogger(__name__)
 
@@ -56,7 +55,7 @@ def _float64():
     ``hssm.set_floatX("float32")`` at import, so in a full run the models here
     would otherwise be float32 (as ``tests/addm/conftest.py`` explains). The
     checks compare at float64 precision, and the slow tests' RMSE bounds were
-    measured there. Module-scoped, so it is in place before ``tutorial_fits``.
+    measured there. Module-scoped, so it is in place before ``tutorial_fit``.
     """
     prev_floatx = pytensor.config.floatX
     prev_x64 = jax.config.jax_enable_x64
@@ -226,19 +225,31 @@ def test_nutpie_lan_jax_on_nutpies_jax_backend(
 
 
 # ---------------------------------------------------------------------------
-# Slow: the tutorial model under nutpie against numpyro
+# Slow: the tutorial model under nutpie against a numpyro reference
 # ---------------------------------------------------------------------------
 
-# The tutorial's model and parameters, shortened for this PR's slow-test
-# allowance of 1.5 minutes: 250 trials rather than 500, and 2 chains x (300
-# tuning + 300 draws). Most of the time left is nutpie's Numba compile, which
-# the size of the fit does not change.
-TUTORIAL_FIT_TRIALS = 250
+FIXTURES = Path(__file__).parent.parent / "fixtures"
+# The tutorial's model and parameters on 250 trials (rather than 500) simulated
+# with seed 42. The data are committed, so that they and the reference below do
+# not move with ssm-simulators or NumPy; scripts/make_rsssm_nutpie_reference.py
+# wrote both files.
+TUTORIAL_FIT_DATA = FIXTURES / "rsssm_tutorial_250.csv"
+# numpyro's posterior of the same model on the same data, 4 chains x (1,000
+# tuning + 5,000 draws): the means and SDs of `posterior_summary` and their MCSEs.
+NUMPYRO_REFERENCE = FIXTURES / "rsssm_tutorial_250_numpyro_reference.json"
+# The nutpie fit, shortened for this PR's slow-test allowance of 1.5 minutes:
+# 2 chains x (300 tuning + 300 draws). Most of its time is nutpie's Numba
+# compile, which the size of the fit does not change.
 TUTORIAL_FIT_DRAWS = 300
-TUTORIAL_SAMPLERS = ("nutpie", "numpyro")
-# Each sampler's posterior means and SDs must agree with the other's within
-# this many combined Monte Carlo standard errors.
-MCSE_TOLERANCE = 4.0
+# nutpie's posterior means and SDs must agree with the reference's within this
+# many combined MCSEs (the reference's are about a fifth of nutpie's). Against
+# 400 two-chain, 300-draw slices of the reference, no mean reached 4 MCSEs. The
+# MCSE of an SD runs small at 600 draws (v's SD z-scores had an SD of up to 1.3),
+# and 1.5% of the slices had an SD z-score of 4 or more, 0.25% of 4.5 or more.
+# So the check catches a mean that is off by about 0.2 posterior SD, or an SD off
+# by about 20% (35% for the upper v), and passes smaller errors.
+MEAN_TOLERANCE = 4.0
+SD_TOLERANCE = 4.5
 # Recovery on the nutpie fit, by the slow-test rule of the hierarchical release
 # plan (design/hssm_hmm.md §11.2, #1557): in each block, at least half the true
 # values inside their equal-tailed 90% intervals, and an RMSE below twice what
@@ -252,38 +263,33 @@ TUTORIAL_TRUTH = {
 RMSE_BOUNDS = {"v": 0.29, "a": 0.048, "z": 0.044, "t": 0.026}
 
 
-@pytest.fixture(scope="module")
-def tutorial_fits():
-    """Fit the tutorial model once per sampler, shared by the slow tests."""
-    data, _ = simulate_hmm_ddm_data(
-        TUTORIAL_FIT_TRIALS, TUTORIAL_TRUE_PARAMS, TUTORIAL_P, TUTORIAL_PI0, seed=42
+def load_tutorial_fit_data() -> pd.DataFrame:
+    """Return the committed 250-trial dataset, in float32 as it was simulated."""
+    return pd.read_csv(TUTORIAL_FIT_DATA, dtype="float32")
+
+
+def data_sha256(df: pd.DataFrame) -> str:
+    """Return the SHA-256 of the dataset's float32 values."""
+    values = np.ascontiguousarray(df[["rt", "response"]].to_numpy(dtype=np.float32))
+    return hashlib.sha256(values.tobytes()).hexdigest()
+
+
+def tutorial_fit_model(df: pd.DataFrame) -> RSSSM:
+    """Build the tutorial's RSSSM, with its priors, on ``df``."""
+    return RSSSM(
+        data=df,
+        model="ddm",
+        K=2,
+        switching_params=["v"],
+        v={"name": "Normal", "mu": 0.0, "sigma": 3.0},
+        a={"name": "HalfNormal", "sigma": 2.0},
+        z={"name": "Beta", "alpha": 10, "beta": 10},
+        t={"name": "HalfNormal", "sigma": 0.5},
     )
-    df = pd.DataFrame(data, columns=["rt", "response"])
-    fits = {}
-    for sampler in TUTORIAL_SAMPLERS:
-        model = RSSSM(
-            data=df,
-            model="ddm",
-            K=2,
-            switching_params=["v"],
-            v={"name": "Normal", "mu": 0.0, "sigma": 3.0},
-            a={"name": "HalfNormal", "sigma": 2.0},
-            z={"name": "Beta", "alpha": 10, "beta": 10},
-            t={"name": "HalfNormal", "sigma": 0.5},
-        )
-        fits[sampler] = model.sample(
-            draws=TUTORIAL_FIT_DRAWS,
-            tune=TUTORIAL_FIT_DRAWS,
-            chains=2,
-            nuts_sampler=sampler,
-            target_accept=0.9,
-            random_seed=42,
-            progressbar=False,
-        )
-    return fits
 
 
-def _summary(idata):
+def posterior_summary(idata) -> pd.DataFrame:
+    """Summarise v, a, z, t and P: means, SDs, MCSEs, 90% ETIs, R-hat, ESS."""
     return az.summary(
         idata,
         var_names=["v", "a", "z", "t", "P"],
@@ -294,14 +300,38 @@ def _summary(idata):
     )
 
 
-@pytest.mark.slow
-def test_nutpie_posterior_matches_numpyro(tutorial_fits):
-    """Posterior means and SDs agree within Monte Carlo error."""
-    for sampler, idata in tutorial_fits.items():
-        assert idata.posterior.attrs["inference_library"] == sampler
-    nutpie, numpyro = (_summary(tutorial_fits[s]) for s in TUTORIAL_SAMPLERS)
-    assert (nutpie["r_hat"] < 1.1).all() and (numpyro["r_hat"] < 1.1).all()
+@pytest.fixture(scope="module")
+def tutorial_fit():
+    """Fit the tutorial model once with nutpie, shared by the slow tests."""
+    model = tutorial_fit_model(load_tutorial_fit_data())
+    return model.sample(
+        draws=TUTORIAL_FIT_DRAWS,
+        tune=TUTORIAL_FIT_DRAWS,
+        chains=2,
+        nuts_sampler="nutpie",
+        target_accept=0.9,
+        random_seed=42,
+        progressbar=False,
+    )
 
+
+@pytest.mark.slow
+def test_nutpie_posterior_matches_numpyro(tutorial_fit):
+    """Posterior means and SDs agree with numpyro's within Monte Carlo error.
+
+    numpyro's posterior is the committed long run in ``NUMPYRO_REFERENCE``, on
+    the same committed data; ``MEAN_TOLERANCE`` and ``SD_TOLERANCE`` say what
+    size of error the comparison can catch.
+    """
+    reference = json.loads(NUMPYRO_REFERENCE.read_text())
+    assert reference["data"]["sha256"] == data_sha256(load_tutorial_fit_data())
+    assert tutorial_fit.posterior.attrs["inference_library"] == "nutpie"
+    nutpie = posterior_summary(tutorial_fit)
+    assert (nutpie["r_hat"] < 1.1).all(), nutpie["r_hat"]
+
+    numpyro = pd.DataFrame(reference["summary"]).T
+    assert sorted(numpyro.index) == sorted(nutpie.index)
+    numpyro = numpyro.loc[nutpie.index]
     z_scores = pd.DataFrame(
         {
             stat: (nutpie[stat] - numpyro[stat])
@@ -310,16 +340,19 @@ def test_nutpie_posterior_matches_numpyro(tutorial_fits):
         }
     )
     _logger.info("nutpie - numpyro, in combined MCSEs:\n%s", z_scores.round(2))
-    assert (z_scores.abs() < MCSE_TOLERANCE).all(axis=None), z_scores
+    assert (z_scores["mean"].abs() < MEAN_TOLERANCE).all(), z_scores
+    assert (z_scores["sd"].abs() < SD_TOLERANCE).all(), z_scores
 
 
 @pytest.mark.slow
-def test_nutpie_recovers_tutorial_parameters(tutorial_fits):
+def test_nutpie_recovers_tutorial_parameters(tutorial_fit):
     """The nutpie fit recovers v, a, z and t, with every R-hat below 1.1.
 
-    P is global, so its recovery is not asserted.
+    P is global, so its recovery is not asserted. The bounds guard against
+    regressions on this one dataset only: the blocks hold one or two values, so
+    on other data a correct fit misses them about half the time.
     """
-    summary = _summary(tutorial_fits["nutpie"])
+    summary = posterior_summary(tutorial_fit)
     assert (summary["r_hat"] < 1.1).all(), summary["r_hat"]
 
     for block, truth in TUTORIAL_TRUTH.items():
