@@ -47,6 +47,9 @@ questions carry what they settle; in short:
   - The group gates miss on one node, `mu_g` (the mean log v gap): bulk ESS 530–665, R-hat ≤ 1.015.
 - **Seed 4:** with and without lapses, the target model splits into two modes for the two people whose v gap is small (0.3) and whose a shift is large (a = 0.99 vs 1.77). Their chains disagree on which regime has the larger a (R-hat up to 1.74). So lapses are not the cause.
   - One global d removes the second mode, but it biases a for everyone else (90% coverage 70–72%).
+  - **Same-sign pooled shifts** (`pos_d`) converge on seeds 1 and 4 with no flips. a's RMSE is 0.112 against 0.108 for the pooled normal d on seed 1. Coverage is 80% there, because the log-normal magnitudes pull small shifts up.
+- **Slow-test size** (N = 6, T = 150, 2 chains × 500 + 500): 39 s compile plus 1.5 min sampling. At that size there are 2 divergences and ESS is 46–74, so such tests can check recovery loosely, but the gate numbers come from the target-size scripts.
+- **Run time at target size:** 14–22 min per fit (31 min with lapses), 35–50 leapfrog steps per draw, and 15–50 s to compile.
 - **Pooled vs no pooling:** pooling has the lower RMSE in 13 of 15 block comparisons. Its losses are v on seed 3 and P on seed 2.
 - **Small v gaps:** in every seed, pooling recovers the 4 small-gap people's gaps worse than no pooling (RMSE 0.31–0.46 vs 0.14–0.30). The log-normal gap pulls near-zero gaps up.
 - **a's form:** baseline plus shift beats independent offsets on a (RMSE 0.108 vs 0.114; coverage 88% vs 82%).
