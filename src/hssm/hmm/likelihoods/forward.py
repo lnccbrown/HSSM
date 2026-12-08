@@ -8,9 +8,10 @@ padded steps via the mask, which leaves the running marginal exact.
 
 The transition matrix and the initial distribution are either shared by all
 participants or given per participant (``log_P`` of shape ``(N, K, K)``,
-``log_pi0`` of shape ``(N, K)``).  A shared matrix enters the step as
-``(1, K, K)`` and is broadcast across participants there, so a model with one
-global P computes exactly what it did before per-participant matrices existed.
+``log_pi0`` of shape ``(N, K)``).  A shared matrix, ``(K, K)`` or
+``(1, K, K)``, is broadcast across participants inside the step, which then
+builds the graph it built before per-participant matrices existed: a model with
+one global P computes exactly the same numbers, in any precision.
 
 The recursion is the **scaled** (normalised) forward algorithm: the running
 log-forward vector ``log_alpha`` is renormalised to ``logsumexp = 0`` at every
@@ -52,14 +53,21 @@ def _check_leading_axis(name: str, value: pt.TensorVariable, n_rows) -> None:
         )
 
 
-def _as_batched_log_P(log_P, n_rows: int | None) -> pt.TensorVariable:
-    """Return ``log_P`` as ``(1, K, K)`` (shared) or ``(N, K, K)`` (per person)."""
+def _scan_log_P(log_P, n_rows: int | None) -> pt.TensorVariable:
+    """Return ``log_P`` as the scan takes it: ``(K, K)`` shared, ``(N, K, K)`` not.
+
+    A shared matrix, given as ``(K, K)`` or ``(1, K, K)``, reaches the scan as
+    ``(K, K)``; the step gives it its participant axis.  That is the graph the
+    shared case always had, so its value and gradient stay bit for bit the same.
+    Passing ``(1, K, K)`` itself into the scan computes the same quantities but
+    can reorder a float32 gradient sum, which changes its last bit.
+    """
     log_P = pt.as_tensor_variable(log_P)
     if log_P.ndim == 2:
-        return log_P[None, :, :]
+        return log_P
     if log_P.ndim == 3:
         _check_leading_axis("log_P", log_P, n_rows)
-        return log_P
+        return log_P[0] if log_P.type.shape[0] == 1 else log_P
     raise ValueError(
         "`log_P` must have shape (K, K), (1, K, K) or (N, K, K); got "
         f"{log_P.ndim} dimensions."
@@ -93,7 +101,7 @@ def _scaled_forward(
     ``(T-1, N)`` and ``(T-1, N, K)``.
     """
     n_rows = log_emission_lik.type.shape[0]
-    log_P = _as_batched_log_P(log_P, n_rows)  # (1 or N, K, K)
+    log_P = _scan_log_P(log_P, n_rows)  # (K, K) shared, or (N, K, K)
     log_pi0 = _as_batched_log_pi0(log_pi0, n_rows)  # (1 or N, K)
 
     if mask is not None:
@@ -113,10 +121,13 @@ def _scaled_forward(
 
     def forward_step(log_emission_t, log_alpha_prev, log_P_):
         # log_alpha_prev[:, :, None] : (N, K_prev, 1)   (normalised: logsumexp 0)
-        # log_P_                     : (1, K_prev, K_next) when shared, broadcast
-        #                              across participants here; (N, K_prev,
-        #                              K_next) when per participant
+        # log_P_                     : (K_prev, K_next) when shared, given its
+        #                              participant axis here as (1, K, K) and
+        #                              broadcast; (N, K_prev, K_next) when per
+        #                              participant
         # logsumexp over the previous-regime axis (axis=1) marginalises j.
+        if log_P_.ndim == 2:
+            log_P_ = log_P_[None, :, :]
         trans = pt.logsumexp(log_alpha_prev[:, :, None] + log_P_, axis=1)
         log_alpha_t = trans + log_emission_t  # (N, K), un-normalised
         log_c_t = pt.logsumexp(log_alpha_t, axis=1)  # (N,) step log-normaliser

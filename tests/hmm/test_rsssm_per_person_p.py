@@ -16,6 +16,7 @@ Parity is checked against HSSM 0.6.0's code, vendored in ``reference_v060``:
 
 from __future__ import annotations
 
+import jax
 import numpy as np
 import pymc as pm
 import pytensor
@@ -33,6 +34,25 @@ from . import reference_v060 as v060
 from .conftest import compiled_mode, make_panel
 
 K = 2
+
+
+@pytest.fixture(autouse=True)
+def _float64():
+    """Run each test in float64, the precision its tolerances assume, then restore.
+
+    Other test modules call ``hssm.set_floatX("float32")`` when they are
+    imported, so without this the precision would depend on which modules the
+    worker collected.  The float32 parity cases set float32 themselves.
+    """
+    prev_floatx, prev_x64 = pytensor.config.floatX, jax.config.jax_enable_x64
+    pytensor.config.floatX = "float64"
+    jax.config.update("jax_enable_x64", True)
+    yield
+    pytensor.config.floatX = prev_floatx
+    jax.config.update("jax_enable_x64", prev_x64)
+
+
+_PRECISIONS = pytest.mark.parametrize("float_x", ["float64", "float32"])
 
 
 def _random_stochastic(rng, shape):
@@ -102,7 +122,8 @@ def _value_and_grads(marginal, wrt):
     return [marginal, *pytensor.grad(marginal, wrt)]
 
 
-def test_global_P_as_1KK_is_bit_identical_to_v060():
+@_PRECISIONS
+def test_global_P_as_1KK_is_bit_identical_to_v060(float_x):
     """The forward pass with P as (1, K, K) is 0.6.0's, value and gradient.
 
     Both are compiled in PyTensor's own mode, the one the PyMC sampler uses.
@@ -111,10 +132,10 @@ def test_global_P_as_1KK_is_bit_identical_to_v060():
     """
     rng = np.random.default_rng(1)
     N, T = 3, 40
-    log_em = pt.tensor("log_em", shape=(N, T, K), dtype="float64")
-    P = pt.tensor("P", shape=(K, K), dtype="float64")
-    pi0 = pt.tensor("pi0", shape=(K,), dtype="float64")
-    mask = pt.tensor("mask", shape=(N, T), dtype="float64")
+    log_em = pt.tensor("log_em", shape=(N, T, K), dtype=float_x)
+    P = pt.tensor("P", shape=(K, K), dtype=float_x)
+    pi0 = pt.tensor("pi0", shape=(K,), dtype=float_x)
+    mask = pt.tensor("mask", shape=(N, T), dtype=float_x)
     inputs, wrt = [log_em, P, pi0, mask], [log_em, P, pi0]
 
     new = forward_log_marginal(log_em, pt.log(P)[None], pt.log(pi0), mask)
@@ -124,12 +145,15 @@ def test_global_P_as_1KK_is_bit_identical_to_v060():
         old_fn = pytensor.function(inputs, _value_and_grads(old, wrt))
 
     # Emissions in the realistic SSM range; one participant ends early.
-    point = (
-        rng.uniform(-18.0, -1.0, size=(N, T, K)),
-        _random_stochastic(rng, (K, K)),
-        _random_stochastic(rng, (K,)),
-        _ragged_mask(N, T),
-    )
+    point = [
+        np.asarray(x, dtype=float_x)
+        for x in (
+            rng.uniform(-18.0, -1.0, size=(N, T, K)),
+            _random_stochastic(rng, (K, K)),
+            _random_stochastic(rng, (K,)),
+            _ragged_mask(N, T),
+        )
+    ]
     got, want = new_fn(*point), old_fn(*point)
     for g, w in zip(got, want):
         # assert_array_equal treats NaN == NaN; require finite numbers first.
@@ -164,7 +188,7 @@ def _points(model, seed):
     rng = np.random.default_rng(seed)
     ip = model.pymc_model.initial_point()
     moved = {
-        name: value + 0.1 * rng.standard_normal(np.shape(value))
+        name: (value + 0.1 * rng.standard_normal(np.shape(value))).astype(value.dtype)
         for name, value in ip.items()
     }
     return [ip, moved]
@@ -179,28 +203,34 @@ def _ragged_panel():
     return panel[~drop].reset_index(drop=True)
 
 
+@_PRECISIONS
 @pytest.mark.parametrize("pooling", ["full", "none"])
-def test_rsssm_logp_and_gradient_are_bit_identical_to_v060(monkeypatch, pooling):
+def test_rsssm_logp_and_gradient_are_bit_identical_to_v060(
+    monkeypatch, pooling, float_x
+):
     """An RSSSM's log-density and its gradient are 0.6.0's, compiled.
 
-    The model passes its global ``(K, K)`` P, which the forward pass takes as
-    ``(1, K, K)``; the reference model runs 0.6.0's forward pass on the same
-    graph.  Checked at the initial point and at a perturbed one, on an
-    unbalanced panel.
+    The model passes its global ``(K, K)`` P to the forward pass; the reference
+    model runs 0.6.0's forward pass on the same graph.  Checked at the initial
+    point and at a perturbed one, on an unbalanced panel, in float64 and in
+    float32 (where a reordered gradient sum would show in the last bit).
     """
-    new, old = _parity_models(
-        monkeypatch,
-        data=_ragged_panel(),
-        model="ddm",
-        K=K,
-        switching_params=["v"],
-        pooling=pooling,
-        participant_col="participant_id",
-    )
-    with compiled_mode():
-        new_fn, old_fn = _logp_and_dlogp_fn(new), _logp_and_dlogp_fn(old)
-    for point in _points(new, seed=2):
+    with pytensor.config.change_flags(floatX=float_x):
+        new, old = _parity_models(
+            monkeypatch,
+            data=_ragged_panel(),
+            model="ddm",
+            K=K,
+            switching_params=["v"],
+            pooling=pooling,
+            participant_col="participant_id",
+        )
+        with compiled_mode():
+            new_fn, old_fn = _logp_and_dlogp_fn(new), _logp_and_dlogp_fn(old)
+        points = _points(new, seed=2)
+    for point in points:
         (new_logp, new_grad), (old_logp, old_grad) = new_fn(point), old_fn(point)
+        assert all(np.asarray(v).dtype == float_x for v in point.values())
         assert np.isfinite(new_logp) and np.isfinite(old_logp)
         assert np.all(np.isfinite(new_grad)) and np.all(np.isfinite(old_grad))
         np.testing.assert_array_equal(new_logp, old_logp)
