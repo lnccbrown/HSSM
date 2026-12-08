@@ -1156,7 +1156,7 @@ idata = model.sample()  # nutpie under partial pooling
 
 - *pytest slow tests at small size.* The size the spike timed (math §8.10): N = 6, T = 150, 2 chains × (500 tuning + 500 draws), about 2.2 min per fit of the full target model. At that size there are a few divergences and minimum ESS is under 100, so these tests check recovery loosely and never assert the gate numbers.
   - Assertion: a slow recovery test passes when, in each block it fits per person, at least half the values lie inside their equal-tailed 90% intervals; each such block's posterior-mean RMSE is below a bound the PR states (twice the value its own fit gives when the test is written: a regression guard, since the target-size runs judge accuracy); and every R-hat is below 1.1. Report coverage as counts. A fit whose intervals cover 90% fails the coverage check 0.3% of the time (1.4% at 85%); a block at 25% coverage, as with swapped regimes, fails it 83–95% of the time (math check 15).
-  - Time: all new RSSSM slow tests together take ≤ 15 min, split per PR (math check 15): PR 1 2.0 min, PR 2 1.5, PR 3 2.0, PR 4 2.0, PR 5 2.5, PR 6 2.5, PR 8 2.5. From PR 3 on that is one fit per PR, shared across the PR's tests through a module-scoped fixture (CI runs `-n logical --dist loadscope`, which keeps a module on one worker but builds a session-scoped fixture once per worker). A PR that would exceed its allowance says so and moves cases to its target-size runs.
+  - Time: all new RSSSM slow tests together take ≤ 15 min, split per PR (math check 15): PR 1 2.0 min, PR 2 1.5, PR 3 2.0, PR 4 2.0, PR 5 2.5, PR 6 2.5, PR 8 2.5. From PR 3 on that is one fit per PR, shared across the PR's tests through a module-scoped fixture (the slow job runs tests one at a time; `coverage.yml` runs them with `-n logical --dist loadscope`, which keeps a module on one worker but builds a session-scoped fixture once per worker). The allowances for PRs 1–4 assume smaller models than the one fit timed (⚠ unverified: not timed). A PR whose slow tests exceed their allowance reports the measured time and shortens its fit (fewer trials or draws) or moves cases to its target-size runs, rather than loosening the assertion.
   - Budget: the slow job runs one test at a time with a 90-min limit (`run_tests.yml`), and its slowest leg already takes about 48 min (Python 3.12, weekly drift run of 2026-12-07).
   - Slow tests carry the `slow` mark and CI selects them with `-m slow`; there is no `--runslow` flag. Every test runs with `--timeout=600` and `--reruns=1`, and a rerun is untimed.
   - Slow tests do not run on PRs. Run them by dispatching `run_slow_tests.yml` on the branch. On `main` they run on pushes marked `[run slow]`, weekly from `drift.yml`, and inside `coverage.yml` on pushes to `main` that touch `src/`, `tests/`, `pyproject.toml` or the workflow (a newer push cancels a running one).
@@ -1186,18 +1186,20 @@ Each target-size run is judged on these, at 4 chains × 1,000 draws, on the popu
 
 How seeds and blocks combine:
 
-- **Seeds.** The run, group, person and flip gates must pass on every seed. Recovery is judged over the 3 seeds. Before any gate's fallback fires, a recovery failure is confirmed on 2 more seeds and judged over all 5 (170 of 200, 82 of 100; math check 13). Any model a fallback ships instead is judged by the same gate.
-- **Populations.** Each PR runs on a population its model can describe: the spreads of the blocks it keeps global among a, z and t are 0, and a's shift is 0 while a is not switching (§11.4, §11.5). No pooling is fitted on the same data and seeds as its baseline. P is the exception: every model before PR 8, no pooling included, keeps P global, so the populations keep per-person P and P(stay) is reported, not gated, until PR 8.
+- **Seeds.** The run, group, person and flip gates must pass on every seed. Recovery is judged over the 3 seeds.
+- **Before a gate counts as failed:** a seed that fails only on ESS (no divergences, R-hat within its gate) is rerun once with 2,000 draws per chain, and both runs are reported; a recovery failure is confirmed on 2 more seeds and judged over all 5 (170 of 200, 82 of 100; math check 13).
+- **A failed gate:** the PR stays in draft and records the failure, with its evidence, in math §9; a gate's stated fallback then applies. Any model a fallback ships instead is judged by the same gate, on a population it can describe.
+- **Populations.** Each PR runs on a population its model can describe: the spreads of the blocks it keeps global among a, z and t are 0, and a's shift is 0 while a is not switching (§11.4, §11.5). No pooling is fitted on the same data and seeds as its baseline. P is the exception: the models of PRs 1 and 3–6, no pooling included, keep P global, so the populations keep per-person P and P(stay) is reported, not gated, until PR 8.
 - **Blocks kept global** are reported (posterior mean and 90% interval against the population's single value), not gated on recovery. They still face the group-level gate.
 
 Why these numbers:
 
 - **Recalibrated group gate.** It was R-hat ≤ 1.01 and ESS ≥ 1,000. Every converged target fit in the spike missed ESS 1,000 (the mean log v gap at 530–665, and other nodes as low as 705) while passing 400, with R-hat ≤ 1.015 (math §8.2, decision 14).
-- **Person-level R-hat allows for noise.** With 4 chains, rank-normalised R-hat on converged chains exceeds 1 by about 4/ESS, so at a median ESS of 400 a third of 160 values exceed 1.01 (math check 10). Requiring ≤ 1.01 for every person fails nearly every converged run. A run that passes bulk and tail ESS ≥ 400 for every value has at most about 1% of values above 1.02, so the 5% rule fails only runs whose chains disagree (math check 10b, decision 15).
-- **Label flips are judged on the regime path.** Under a same-sign shift a(n, 1) − a(n, 0) has sign s in every draw, and v is ordered per person by construction, so neither sign can show a flip; a person whose true shift opposes s can still be fitted with the regimes swapped (math §5). A person whose regimes cannot be told apart scores near 0.5, so the margin keeps them out. Chains that disagree remain a convergence symptom, caught by person-level R-hat.
-- **Coverage is counted over seeds.** One value moves a 40-value block by 2.5 points and a 20-value block by 5. Judged per seed and per block at 85%, a calibrated fit (true coverage 90%) passes all five blocks on all 3 seeds only 16.5% of the time, and the spike's target fit failed on every seed (math check 12). Counted over the 3 seeds, a calibrated block fails at most 1% of the time and some block of five 3.5% of the time, treating values as independent; within a block they are not independent, so the real rate is higher. The spike's target fit passes (math §8.4, check 13). Report coverage as a count (e.g. 105/120) next to the percentage, per seed and over the seeds.
+- **Person-level R-hat allows for noise.** With 4 chains, rank-normalised R-hat on converged chains exceeds 1 by about 4/ESS, so at a median ESS of 400 a third of 160 values exceed 1.01 (math check 10). Requiring ≤ 1.01 for every person fails nearly every converged run. A run at a median ESS of 400 already fails the ESS gate; runs that pass it had at most 1.2% of values above 1.02 and none near 5%, so the 5% rule fails only runs whose chains disagree (math check 10b, decision 15).
+- **Label flips are judged on the regime path.** Under a same-sign shift a(n, 1) − a(n, 0) has sign s in every draw, and v is ordered per person by construction, so neither sign can show a flip; a person whose true shift opposes s can still be fitted with the regimes swapped (math §5). A person whose regimes cannot be told apart scores near 0.5, so the margin keeps them out (⚠ unverified: how often such a person falls below 0.4 by chance; PR 1 reports every person's per-chain balanced accuracy, and any change to the margin is recorded in math §9). Chains that disagree remain a convergence symptom, caught by person-level R-hat.
+- **Coverage is counted over seeds.** One value moves a 40-value block by 2.5 points and a 20-value block by 5. Judged per seed and per block at 85%, a calibrated fit (true coverage 90%) passes all five blocks on all 3 seeds only 16.5% of the time (math check 12), and the spike's target fit failed on every seed (math §8.4). Counted over the 3 seeds, a calibrated block fails at most 1% of the time and some block of five 3.5% of the time, treating values as independent; within a block they are not independent, so the real rate is higher. The spike's target fit passes (math §8.4, check 13). Report coverage as a count (e.g. 105/120) next to the percentage, per seed and over the seeds.
 - **RMSE has a tolerance.** The log RMSE ratio to no pooling varied by 0.156 (SD) from seed to seed in the spike. With 1.10 on the 3-seed geometric mean, a block truly 10% better than no pooling fails 1.3% of the time, one truly equal 14.5%, and one truly 20% worse passes 17% (math check 14).
-- **Blocks kept global, and matching populations.** A model that keeps a block global cannot match 20 different true values: on the default population one value per block has an RMSE floor of 0.049 for z, 0.062 for t and 0.24 for a, against no pooling's 0.026–0.035, 0.031–0.041 and 0.135–0.179, and one narrow interval cannot cover 20 truths. Global blocks also bias the per-person ones (⚠ unverified: about 0.3 in v's RMSE in a calculation with known regimes; math decision 20). Hence the matching populations above.
+- **Blocks kept global, and matching populations.** A model that keeps a block global cannot match 20 different true values: on the default population one value per block (per regime for a) has an RMSE floor of 0.049 for z, 0.062 for t and 0.245 for a (0.243 for one a per person in both regimes; math check 16), against no pooling's 0.026–0.035, 0.031–0.041 and 0.135–0.179, and one narrow interval cannot cover 20 truths. Global blocks also bias the per-person ones (⚠ unverified: about 0.3 in v's RMSE in a calculation with known regimes; math decision 20). Hence the matching populations above.
 
 Any later recalibration is recorded in math §9 with its evidence.
 
@@ -1220,11 +1222,12 @@ A seeded simulator for the target population, reused by every later recovery run
   - everyone the same (all spreads 0), for full pooling;
   - a global P (stay-logit spread 0) as well as per-person P at logit spreads 0.5 and 1.0 (PR 8);
   - shifts of both signs: the *mixed-sign population* draws d ~ N(0.15, 0.3), so about a third of people have the larger a in the low-drift regime (PR 5);
-  - lapses on or off (PR 6).
+  - lapses on or off (PR 6);
+  - the number of small-gap people, by default 20% of N, rounded (4 at N = 20, 1 at N = 6).
 
 Two lessons from the spike:
 
-- The spike fixed the number of small-gap people at 4 for any N, so 4 of 6 people had small gaps at slow-test size. Scaling it with N (4 of 20 is 20%) keeps the slow tests' population like the target's (a recommendation for PR 1).
+- The spike fixed the number of small-gap people at 4 for any N, so 4 of 6 people had small gaps at slow-test size. Scaling it with N (4 of 20 is 20%), as the option above does by default, keeps the slow tests' population like the target's.
 - The spike drew d around a positive mean (0.3, spread 0.15), so nearly everyone's a is larger in the high-drift regime, which favours a same-sign shift: seeds 1 and 4 had no negative shift (math §8.6). The mixed-sign option above lets PR 5 report what same-sign shifts cost when the truth is mixed.
 
 ### 11.5 The PRs
@@ -1245,11 +1248,11 @@ Two lessons from the spike:
 
 #### PR 1 — Baseline for v + a
 
-- **Scope:** the seeded simulator of §11.4 with all its options, and recovery of v and a switching under today's no pooling on the default population. Full pooling is judged only on a population where everyone is the same. Fixes the stale `--runslow` docstring at the top of `tests/hmm/test_rsssm_sampling.py`, and the "bit-for-bit" wording about `test_forward_marginal_matches_tutorial` (in `test_rsssm_sampling.py`, `conftest.py` and `test_rsssm.py`); that test asserts agreement within 1e-3.
+- **Scope:** the seeded simulator of §11.4 with all its options, and recovery of v and a switching under today's no pooling on the default population. Full pooling, where PR 1 fits it, is judged only on the population where everyone is the same (all spreads 0). Fixes the stale `--runslow` docstring at the top of `tests/hmm/test_rsssm_sampling.py`, and the "bit-for-bit" wording about `test_forward_marginal_matches_tutorial` (in `test_rsssm_sampling.py`, `conftest.py` and `test_rsssm.py`); that test asserts agreement within 1e-3.
 - **New options / NotImplementedError:** none.
 - **Fast tests:** the simulator is deterministic for a seed; shapes; the small-gap people get the set gap; spreads of 0 give identical people; each option of §11.4 sets what it names.
 - **Slow tests:** no-pooling recovery of v and a switching at slow-test size, with §11.2's assertion (P(stay) is global, so not asserted); allowance 2.0 min.
-- **Target-size runs:** no pooling on 3 seeds of the default population; the gate numbers in the PR body. These are the baseline for PRs 6 and 8; PRs 3–5 fit no pooling on their own populations (§11.3).
+- **Target-size runs:** no pooling on 3 seeds of the default population; the gate numbers in the PR body, with every person's per-chain balanced accuracy of the regime path (math §5). These are the baseline for PR 6, and for PR 8 at a stay-logit spread of 0.5; PRs 3–5 fit no pooling on their own populations (§11.3).
 - **Gate 1:** no pooling on 3 seeds of the default population, judged by §11.3 as follows.
   - *Group level:* the global P (its K × K entries), and π₀ when it is estimated (a Dirichlet). R-hat ≤ 1.02; bulk and tail ESS ≥ 400.
   - *Person level:* v, a, z and t (120 values per seed), under §11.3's person gates.
@@ -1257,7 +1260,7 @@ Two lessons from the spike:
   - The run, group, person and flip gates must pass on all 3 seeds.
   - *Recovery: coverage only,* counted over the 3 seeds: at least 100 of 120 for v and for a, at least 48 of 60 for z and for t. RMSE is not gated, since no pooling is the baseline; it is reported per block and seed. P(stay) RMSE and coverage are reported, not gated, since a global P cannot cover per-person truth.
   - A recovery failure is confirmed on 2 more seeds, judged over all 5, as §11.3 says.
-  - *If Gate 1 fails,* "rethink the target" may only recalibrate, with its evidence recorded in math §9: change a threshold, giving its false-failure rate; or rerun a seed that failed only on ESS with 2,000 draws per chain, reporting both runs. The target model, the default population and the gates of PRs 2–11 do not change in PR 1.
+  - *If Gate 1 still fails* after §11.3's confirmations (the 2,000-draw rerun of a seed that fails only on ESS; 2 more seeds for a recovery failure), "rethink the target" may only recalibrate: change a threshold, giving its false-failure rate, with the evidence recorded in math §9. The target model, the default population and the gates of PRs 2–11 do not change in PR 1.
 - **Heads-up from the spike** (its no-pooling stand-in had per-person priors set from the partial model's, not 0.6.0's defaults): under this definition it passes coverage (v 103/120, a 101/120, z 56/60, t 58/60) and the group gate, but seed 3 misses the person ESS gate (minimum 205; math §8.4). Today's no pooling may land on either side; report counts.
 
 #### PR 2 — nutpie
@@ -1303,7 +1306,7 @@ Two lessons from the spike:
 - **Population:** the default with the spreads of z and t at 0; for the report below, also the mixed-sign population with the spreads of z and t at 0 (§11.4).
 - **Fast tests:** d → 0 (μ_d = −50, or d = 0 in the person-level construction) reproduces PR 4's `hmm_loglik` (rtol 1e-12).
 - **Slow tests:** recovery of v and a on PR 5's population; allowance 2.5 min.
-- **Gate 2:** the gate numbers on PR 5's population, with flips counted against the simulated regime path; recovery judged on v and a, against no pooling on the same data. On the mixed-sign population, report the flips, the people whose true shift opposes s, and their a coverage: the cost of the same-sign assumption, which the docstring states. If Gate 2 fails, confirmed on 5 seeds (§11.3), switching a under partial pooling raises `NotImplementedError` and the release pools a the same in every regime (PR 4). Any other shift model offered instead (e.g. one global d) must pass Gate 2 itself.
+- **Gate 2:** the gate numbers on PR 5's population, with flips counted against the simulated regime path; recovery judged on v and a, against no pooling on the same data. On the mixed-sign population, report the flips, the people whose true shift opposes s, and their a coverage: the cost of the same-sign assumption, which the docstring states. If Gate 2 fails (§11.3), switching a under partial pooling raises `NotImplementedError` and the release pools a the same in every regime (PR 4): PR 6 then fits a the same in every regime, on the default population with a's shift at 0, and PR 11's tutorial switches v only. Any other shift model offered instead (e.g. one global d) must pass Gate 2 itself.
 - **Depends on:** PR 4 (and PR 1 through PR 3).
 
 #### PR 6 — Pooling z and t
@@ -1328,6 +1331,7 @@ Two lessons from the spike:
 
 - **Scope:** a logistic-normal P(n) as a new transition prior (math §3.3). At K = 2: logit P(n)ₖₖ = m_k + τ_k ε with m_k ~ N(2.303, 1) and τ_k ~ HalfNormal(0.5) (math §3.2). Switch logits centred at log(offdiag/diag) reproduce the sticky prior's mean matrix at the centre (math check 7). At K = 2 the median stay probability is 0.909 at any spread (the sticky prior's is 0.921), and the mean is 0.909 only with m fixed and zero spread: under the default m_k ~ N(2.303, 1) it is 0.877 at zero spread and 0.870 with τ_k ~ HalfNormal(0.5) (math check 8).
 - **K > 2:** implement math §3.3's per-entry form (switch-logit means η of shape (K, K − 1) ~ N(−2.303, 1), spreads τ of shape (K,) ~ HalfNormal(0.5), offsets of shape (N, K, K − 1)) or raise `NotImplementedError`, and say which.
+- **Model and baseline:** no pooling of v, a, z and t with the logistic-normal P (PR 8 does not need PRs 3–6). The global-P comparison is no pooling on the same data: PR 1's runs at spread 0.5, and a new no-pooling fit at 1.0.
 - **Population:** the default at stay-logit spreads 0.5 and 1.0.
 - **Fast tests:** zero offsets give the global P softmax(η) (rtol 1e-12, on `hmm_loglik`); rows sum to 1.
 - **Slow tests:** per-person stay probabilities at a simulated logit spread of 0.5, including people with small v gaps; allowance 2.5 min. Spread 1.0 runs at target size only. A per-person P loses the help a shared, asymmetric P gives in fixing labels (math §5).
@@ -1344,6 +1348,7 @@ Two lessons from the spike:
 
 - **Scope:** regime plots for per-person parameters, built on `_draw_regime_recovery` from #1553.
 - **Fast tests:** the plots render for each person under partial pooling.
+- **Target-size runs:** the full target model (v and a switching; v, a, z and t pooled; per-person P) on 3 seeds of the default population, with the gate numbers in the PR body: the first run of the whole model, since PRs 3–6 keep P global and PR 8 does not pool v, a, z or t.
 - **Not in this release:** leave-one-participant-out. Scored by log p(yₙ | θₙ, P(n)), PSIS fails at 300 trials per person, and K-fold by participant needs each person's parameters integrated out (math §7, check 11).
 - **Depends on:** PRs 3–9.
 
