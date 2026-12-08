@@ -19,14 +19,18 @@ from .gates import (
     coverage_threshold,
     flips_against_truth,
     gate_report,
+    judge_gates,
     label_flips,
     person_draws,
     pooled_recovery_gate,
     posterior_summary,
     recovery_report,
     regime_path_flips,
+    seed_verdict,
 )
 from .simulator import (
+    DDM_DELTA_T,
+    DDM_MAX_T,
     LAPSE_UPPER,
     SLOW_TEST_SAMPLING,
     SLOW_TEST_SIZE,
@@ -42,6 +46,8 @@ from .simulator import (
 )
 
 __all__ = [
+    "DDM_DELTA_T",
+    "DDM_MAX_T",
     "GATE_THRESHOLDS",
     "K",
     "LAPSE_UPPER",
@@ -59,12 +65,14 @@ __all__ = [
     "coverage_threshold",
     "flips_against_truth",
     "gate_report",
+    "judge_gates",
     "label_flips",
     "person_draws",
     "pooled_recovery_gate",
     "posterior_summary",
     "recovery_report",
     "regime_path_flips",
+    "seed_verdict",
     "simulate_regime_paths",
     "simulate_rsssm_population",
 ]
