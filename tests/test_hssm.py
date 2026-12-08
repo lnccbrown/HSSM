@@ -106,6 +106,20 @@ def test_unknown_formula_column_names_term_and_param(data_ddm_reg):
         HSSM(data=data_ddm_reg, include=[{"name": "v", "formula": "v ~ not_a_col"}])
 
 
+def test_transform_key_error_is_not_reported_as_missing_column(data_ddm_reg):
+    """A KeyError raised inside a formula transform propagates unchanged."""
+
+    def lookup(x):
+        raise KeyError("level")
+
+    with pytest.raises(KeyError, match="level"):
+        HSSM(
+            data=data_ddm_reg,
+            include=[{"name": "v", "formula": "v ~ lookup(x)"}],
+            extra_namespace={"lookup": lookup},
+        )
+
+
 @pytest.mark.slow
 def test_custom_model(data_ddm):
     """Validate custom-model configuration requirements."""
