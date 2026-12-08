@@ -7,11 +7,12 @@ overridden ``sample()`` surface and confirm parameter recovery on synthetic
 regime-switching data.  Recovery on the population of ``hssm.hmm._recovery``
 is in ``test_rsssm_recovery.py``.
 
-Note on the tutorial regression: the *structural* bit-for-bit equivalence of
-RSSSM's likelihood to the hand-written tutorial is asserted deterministically in
-``test_rsssm.py::test_forward_marginal_matches_tutorial`` (independent sampling
-of two different parameterisations — soft Potential vs. the ``ordered``
-transform — cannot match draw-for-draw).  Here we assert recovery instead.
+Note on the tutorial regression: the *structural* agreement of RSSSM's
+likelihood with the hand-written tutorial is asserted deterministically in
+``test_rsssm.py::test_forward_marginal_matches_tutorial``, within 1e-3 on
+float32 inputs (not bit for bit).  Independent sampling of two different
+parameterisations — soft Potential vs. the ``ordered`` transform — cannot match
+draw-for-draw, so here we assert recovery instead.
 """
 
 from __future__ import annotations
