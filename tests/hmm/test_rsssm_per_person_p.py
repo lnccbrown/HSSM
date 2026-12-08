@@ -113,6 +113,60 @@ def test_forward_rejects_wrong_shapes(log_P_shape, log_pi0_shape, match):
         )
 
 
+def test_participant_axis_of_unknown_length_must_have_N_rows():
+    """A per-participant input whose length is unknown at build is checked at run.
+
+    Against a one-participant emission, three rows of ``pi0`` (or ``P``) would
+    otherwise broadcast into three runs and return their sum.  One row is the
+    single participant's own, so a ``(None, K, K)`` P at N = 1 gives the value
+    and gradient of the same matrix passed as ``(K, K)``.
+    """
+    rng = np.random.default_rng(9)
+    T = 6
+    log_em = pt.as_tensor_variable(rng.normal(size=(1, T, K)))  # static (1, T, K)
+    log_P = np.log(_random_stochastic(rng, (K, K)))
+    log_pi0 = np.log(_random_stochastic(rng, (K,)))
+
+    some_pi0 = pt.tensor("log_pi0", shape=(None, K))
+    some_P = pt.tensor("log_P", shape=(None, K, K))
+    by_pi0 = pytensor.function(
+        [some_pi0], forward_log_marginal(log_em, log_P, some_pi0)
+    )
+    marginal = forward_log_marginal(log_em, some_P, log_pi0)
+    by_P = pytensor.function([some_P], [marginal, pytensor.grad(marginal, some_P)])
+    shared_P = pt.matrix("shared_P")
+    shared = forward_log_marginal(log_em, shared_P, log_pi0)
+    want_value, want_grad = pytensor.function(
+        [shared_P], [shared, pytensor.grad(shared, shared_P)]
+    )(log_P)
+
+    np.testing.assert_allclose(by_pi0(log_pi0[None]), want_value, rtol=1e-12)
+    value, grad = by_P(log_P[None])
+    assert np.isfinite(value) and np.all(np.isfinite(grad))
+    np.testing.assert_allclose(value, want_value, rtol=1e-12)
+    np.testing.assert_allclose(grad, want_grad[None], rtol=1e-12)
+    # The error type depends on the backend (SpecifyShape's assertion here).
+    with pytest.raises((AssertionError, ValueError)):
+        by_pi0(np.tile(log_pi0, (3, 1)))
+    with pytest.raises((AssertionError, ValueError)):
+        by_P(np.tile(log_P, (3, 1, 1)))
+
+
+def test_forward_accepts_a_numpy_emission():
+    """A NumPy emission works as a tensor one does, as it did in 0.6.0."""
+    rng = np.random.default_rng(10)
+    N, T = 3, 8
+    em = rng.normal(size=(N, T, K))
+    log_P = np.log(_random_stochastic(rng, (K, K)))
+    log_pi0 = np.log(_random_stochastic(rng, (K,)))
+    mask = _ragged_mask(N, T)
+    want = forward_log_marginal(pt.as_tensor_variable(em), log_P, log_pi0, mask)
+    got = forward_log_marginal(em, log_P, log_pi0, mask)
+    np.testing.assert_array_equal(got.eval(), want.eval())
+    log_c, _ = forward_filter(em, log_P, log_pi0, mask)
+    assert log_c.eval().shape == (N, T)
+
+
 # ---------------------------------------------------------------------------
 # A global P is bit-identical to 0.6.0 (compiled), value and gradient
 # ---------------------------------------------------------------------------
