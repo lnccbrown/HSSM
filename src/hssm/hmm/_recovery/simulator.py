@@ -21,15 +21,36 @@ the stay probabilities):
   gives every person the same P;
 - the first regime is uniform, like ``RSSSM``'s default initial distribution;
 - optional lapses: with probability ``p_outlier`` a trial's RT is replaced by a
-  Uniform(0, 20) draw and its response by a uniform random choice, matching the
-  fixed lapse distribution of ``RSSSM``'s ``p_outlier`` mixture.
+  Uniform(0, 20) draw and its response by a uniform random choice. The RT
+  matches the fixed Uniform(0, 20) lapse of ``RSSSM``'s ``p_outlier`` mixture;
+  the response does not quite: RSSSM's lapse term has no 1/n_choices factor on
+  the response (issue #1323), so on lapse data its mixture weighs a lapse twice
+  as heavily as this simulator draws it.
 
-The defaults are the target population of the spike (math note §8.1). Each
-block draws from its own random stream, spawned from ``seed``, so changing one
-option leaves every other block's draws unchanged (the mixed-sign population
-has the same people apart from a's shift, ``n_trials`` leaves the people's
-parameters unchanged, and the first ``m`` people's continuous draws do not
-depend on ``n_participants``).
+The trials come from ssm-simulators' Euler scheme with step ``DDM_DELTA_T`` =
+1e-4 s: at its default of 1 ms the scheme inflates a by about 0.018 against the
+analytical likelihood (0.58 sqrt(dt)), at 1e-4 by about 0.006. Walks are cut at
+``DDM_MAX_T`` = 100 s; a trial still running there raises, rather than coming
+back as an ordinary response.
+
+The defaults are the target population of the spike (math note §8.1) at
+N = 20; the spike had 4 small-gap people at any N, where here the count scales
+with N.
+
+Random streams, all spawned from ``seed``:
+
+- each block of true values (v(n, 0), the log gap, the small-gap set, b, d, z,
+  t, the stay logits) has its own stream, so an option that sets one block
+  leaves the others' values unchanged (the mixed-sign population has the same
+  people apart from a's shift; ``n_trials`` leaves every person's parameters
+  unchanged), and the first ``m`` people's continuous draws do not depend on
+  ``n_participants``. The small-gap set is drawn for the given N and count: it
+  changes with either, and the sets for two counts need not be nested;
+- the regime paths and the lapses are drawn for all people together, from
+  their own streams: they stay the same while P, N and T stay the same;
+- the DDM trials use one ssm-simulators seed per person, so a person's trials
+  change only with their own parameters or regime path, and their first T'
+  trials do not depend on T (given the same regime path).
 """
 
 from __future__ import annotations
@@ -48,6 +69,10 @@ from ...simulator import simulate_data
 K = 2
 #: Upper bound of the Uniform(0, LAPSE_UPPER) lapse RTs, as in RSSSM's lapse.
 LAPSE_UPPER = 20.0
+#: Step of ssm-simulators' Euler scheme for the DDM trials, in seconds.
+DDM_DELTA_T = 1e-4
+#: Longest DDM walk ssm-simulators runs, in seconds; a trial reaching it raises.
+DDM_MAX_T = 100.0
 
 #: Size of the target-size recovery runs (design §11.2).
 TARGET_SIZE: dict[str, int] = {"n_participants": 20, "n_trials": 300}
@@ -75,6 +100,15 @@ _STREAMS = (
     "regimes",
     "ddm",
     "lapses",
+)
+
+_MEANS = (
+    "mu_v0",
+    "mu_log_gap",
+    "mu_log_a",
+    "mu_shift",
+    "mu_logit_z",
+    "mu_log_t",
 )
 
 _SPREADS = (
@@ -116,31 +150,44 @@ class RecoveryPopulation:
     sd_logit_z: float = 0.2
     mu_log_t: float = math.log(0.3)
     sd_log_t: float = 0.2
-    stay_logit_mean: tuple[float, ...] = (2.2, 2.9)
+    stay_logit_mean: tuple[float, float] = (2.2, 2.9)
     stay_logit_sd: float = 0.5
     p_outlier: float = 0.0
 
     def __post_init__(self) -> None:
-        """Validate the population values."""
+        """Validate the population values and store them as Python numbers."""
+        for name in _MEANS:
+            value = getattr(self, name)
+            if not np.isfinite(value):
+                raise ValueError(f"{name} must be finite, got {value}.")
+            object.__setattr__(self, name, float(value))
         for name in _SPREADS:
-            if not getattr(self, name) >= 0:
-                raise ValueError(f"{name} must be >= 0, got {getattr(self, name)}.")
-        if self.n_small_gap is not None and not (
-            isinstance(self.n_small_gap, (int, np.integer)) and self.n_small_gap >= 0
-        ):
-            raise ValueError(
-                f"n_small_gap must be None or an integer >= 0, got "
-                f"{self.n_small_gap!r}."
-            )
-        if not self.small_gap > 0:
-            raise ValueError(f"small_gap must be > 0, got {self.small_gap}.")
+            value = getattr(self, name)
+            if not (np.isfinite(value) and value >= 0):
+                raise ValueError(f"{name} must be finite and >= 0, got {value}.")
+            object.__setattr__(self, name, float(value))
+        if self.n_small_gap is not None:
+            if not _is_int(self.n_small_gap) or self.n_small_gap < 0:
+                raise ValueError(
+                    f"n_small_gap must be None or an integer >= 0, got "
+                    f"{self.n_small_gap!r}."
+                )
+            object.__setattr__(self, "n_small_gap", int(self.n_small_gap))
+        if not (np.isfinite(self.small_gap) and self.small_gap > 0):
+            raise ValueError(f"small_gap must be finite and > 0, got {self.small_gap}.")
+        object.__setattr__(self, "small_gap", float(self.small_gap))
         if not 0.0 <= self.p_outlier < 1.0:
             raise ValueError(f"p_outlier must be in [0, 1), got {self.p_outlier}.")
-        if len(self.stay_logit_mean) != K:
+        object.__setattr__(self, "p_outlier", float(self.p_outlier))
+        stay = np.asarray(self.stay_logit_mean, dtype=float)
+        if stay.shape != (K,):
             raise ValueError(
                 f"stay_logit_mean must have K={K} entries, got "
-                f"{len(self.stay_logit_mean)}."
+                f"{self.stay_logit_mean!r}."
             )
+        if not np.all(np.isfinite(stay)):
+            raise ValueError(f"stay_logit_mean must be finite, got {stay.tolist()}.")
+        object.__setattr__(self, "stay_logit_mean", tuple(float(x) for x in stay))
 
     @classmethod
     def identical(cls, **changes: Any) -> RecoveryPopulation:
@@ -221,10 +268,13 @@ class RecoveryTruth:
     def to_dict(self) -> dict[str, Any]:
         """Return the truth as JSON-ready Python values."""
         return {
-            "seed": self.seed,
+            "seed": int(self.seed),
             "n_participants": self.n_participants,
             "n_trials": self.n_trials,
-            "population": asdict(self.population),
+            "population": {
+                k: list(v) if isinstance(v, tuple) else v
+                for k, v in asdict(self.population).items()
+            },
             "small_gap_people": list(self.small_gap_people),
             "negative_shift_people": list(self.negative_shift_people),
             "v": self.v.tolist(),
@@ -238,6 +288,11 @@ class RecoveryTruth:
             "regimes": self.regimes.tolist(),
             "n_lapses": int(self.lapses.sum()),
         }
+
+
+def _is_int(x: Any) -> bool:
+    """Whether ``x`` is an integer (not a bool or a float)."""
+    return isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_))
 
 
 def count_of(fraction: float, n: int) -> int:
@@ -283,7 +338,7 @@ def simulate_regime_paths(
         Integer regimes, shape ``(N, T)``.
     """
     P = np.asarray(P, dtype=float)
-    N, n_regimes = P.shape[0], P.shape[-1]
+    N, n_regimes = int(P.shape[0]), int(P.shape[-1])
     if P.shape != (N, n_regimes, n_regimes):
         raise ValueError(f"P must have shape (N, K, K), got {P.shape}.")
     if not np.allclose(P.sum(axis=-1), 1.0) or np.any(P < 0):
@@ -304,6 +359,28 @@ def simulate_regime_paths(
     for i in range(1, n_trials):
         regimes[:, i] = pick(cumP[people, regimes[:, i - 1]], u[:, i - 1])
     return regimes
+
+
+def _check_ddm_trials(rt: np.ndarray, t: np.ndarray) -> None:
+    """Raise when a DDM trial has no response or was cut at ``DDM_MAX_T``.
+
+    ssm-simulators returns a walk still running at ``max_t`` as an ordinary
+    response (the side of the start point it is on); its decision time lands
+    just under ``max_t``, off by the drift of its float32 clock (about 0.7 s
+    at 100 s and a 1e-4 step), hence the 1 s margin.
+    """
+    if np.any(rt < 0):
+        raise RuntimeError(
+            "The DDM simulator returned trials without a response; this should "
+            "not happen for the recovery population."
+        )
+    capped = (rt - np.asarray(t, dtype=float)[:, None]) >= DDM_MAX_T - 1.0
+    if np.any(capped):
+        people = sorted({int(n) for n in np.argwhere(capped)[:, 0]})
+        raise RuntimeError(
+            f"{int(capped.sum())} DDM trial(s) of people {people} ran to the "
+            f"simulator's limit of {DDM_MAX_T} s without a response."
+        )
 
 
 def _choose_people(rng: np.random.Generator, n: int, k: int) -> np.ndarray:
@@ -340,12 +417,14 @@ def simulate_rsssm_population(
     truth
         The true values (:class:`RecoveryTruth`).
     """
-    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or seed < 0:
+    if not _is_int(seed) or seed < 0:
         raise ValueError(f"seed must be a non-negative integer, got {seed!r}.")
-    if n_participants < 1:
-        raise ValueError(f"n_participants must be >= 1, got {n_participants}.")
-    if n_trials < 2:
-        raise ValueError(f"n_trials must be >= 2, got {n_trials}.")
+    if not _is_int(n_participants) or n_participants < 1:
+        raise ValueError(
+            f"n_participants must be an integer >= 1, got {n_participants!r}."
+        )
+    if not _is_int(n_trials) or n_trials < 2:
+        raise ValueError(f"n_trials must be an integer >= 2, got {n_trials!r}.")
     pop = population if population is not None else RecoveryPopulation()
     N, T = int(n_participants), int(n_trials)
     rng = {
@@ -379,29 +458,28 @@ def simulate_rsssm_population(
     p_stay = expit(stay_logit)
     regimes = simulate_regime_paths(_transition_matrices(p_stay), T, rng["regimes"])
 
-    # DDM trials, one simulator call for all people and trials.
-    people = np.arange(N)[:, None]
-    sims = np.asarray(
-        simulate_data(
-            model="ddm",
-            theta={
-                "v": v[people, regimes].ravel(),
-                "a": a[people, regimes].ravel(),
-                "z": np.repeat(z, T),
-                "t": np.repeat(t, T),
-            },
-            size=1,
-            random_state=int(rng["ddm"].integers(2**31 - 1)),
-            output_df=False,
+    # DDM trials: one simulator call and one seed per person.
+    ddm_seeds = rng["ddm"].integers(2**31 - 1, size=N)
+    rt, response = np.empty((N, T)), np.empty((N, T))
+    for n in range(N):
+        sims = np.asarray(
+            simulate_data(
+                model="ddm",
+                theta={
+                    "v": v[n, regimes[n]],
+                    "a": a[n, regimes[n]],
+                    "z": np.full(T, z[n]),
+                    "t": np.full(T, t[n]),
+                },
+                size=1,
+                random_state=int(ddm_seeds[n]),
+                output_df=False,
+                delta_t=DDM_DELTA_T,
+                max_t=DDM_MAX_T,
+            )
         )
-    )
-    rt = sims[:, 0].reshape(N, T).astype(float)
-    response = sims[:, 1].reshape(N, T).astype(float)
-    if np.any(rt < 0):
-        raise RuntimeError(
-            "The DDM simulator returned trials without a response; this should "
-            "not happen for the recovery population."
-        )
+        rt[n], response[n] = sims[:, 0], sims[:, 1]
+    _check_ddm_trials(rt, t)
 
     # Lapses: drawn for every trial so the stream does not depend on p_outlier.
     lapse_u = rng["lapses"].random((N, T))
