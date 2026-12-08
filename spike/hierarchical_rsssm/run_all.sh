@@ -7,8 +7,12 @@ set -u
 cd "$(git rev-parse --show-toplevel)"
 LOG=spike/hierarchical_rsssm/results/run_all.log
 push() {
+  # PUSH=0 commits only (e.g. while the push gate cannot pass here); retries are
+  # for network errors, so a gate refusal is not rerun four times.
+  [ "${PUSH:-1}" = "0" ] && { echo "push skipped (PUSH=0)" >> "$LOG"; return 0; }
   for i in 1 2 3 4; do
     git push -u origin 957-spike-hierarchical-rsssm >> "$LOG" 2>&1 && return 0
+    grep -q "Gates failed" <(tail -5 "$LOG") && { echo "PUSH FAILED (gate)" >> "$LOG"; return 1; }
     sleep $((2 ** i))
   done
   echo "PUSH FAILED" >> "$LOG"
