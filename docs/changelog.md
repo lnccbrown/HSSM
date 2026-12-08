@@ -14,6 +14,8 @@ This version includes the following changes:
 
 1. **New optional extra `inspect`** (`lanfactory>=0.12.0`, which depends on torch) for the network-inspection plots (#1505). It is not installed by default or by the `dev` group.
 
+2. **New optional extra `nutpie`** (`nutpie>=0.16.10,<1`, PyMC's own minimum) for the nutpie NUTS sampler: `sampler="nutpie"` in `HSSM.sample`, `nuts_sampler="nutpie"` in `RSSSM.sample` (towards #957). The `dev` group installs it, so the tests and notebook checks run with it. Side effect: with nutpie installed, PyMC runs a `pm.sample()` call that leaves `nuts_sampler` unset on nutpie instead of its own NUTS (when NUTS samples every variable, `init="auto"`, and the linker is Numba, PyMC's default, or JAX). `HSSM.sample` and `RSSSM.sample` always pass their sampler, so their defaults do not change; the bare `pm.sample` calls in the PyMC tutorial and the scenic-route tutorial now pass `nuts_sampler="pymc"` to keep PyMC's sampler. A LAN on `backend="jax"` runs on nutpie's JAX backend with `sample(..., nuts_sampler="nutpie", backend="jax")`; on nutpie's default Numba backend it runs in Numba's object mode, which sampled at half the speed in a 200-trial check and took longer to compile.
+
 ### 0.6.0
 
 This version includes the following changes:
