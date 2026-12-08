@@ -9,7 +9,9 @@ themselves are slow tests (``test_rsssm_recovery.py``) and target-size scripts
 
 from __future__ import annotations
 
+import json
 import math
+from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -18,6 +20,9 @@ from scipy.special import expit, logit
 
 from hssm import RSSSM
 from hssm.hmm._recovery import (
+    DDM_DELTA_T,
+    DDM_MAX_T,
+    GATE_THRESHOLDS,
     K,
     LAPSE_UPPER,
     SLOW_TEST_SIZE,
@@ -29,12 +34,14 @@ from hssm.hmm._recovery import (
     coverage_threshold,
     flips_against_truth,
     gate_report,
+    judge_gates,
     label_flips,
     person_draws,
     pooled_recovery_gate,
     posterior_summary,
     recovery_report,
     regime_path_flips,
+    seed_verdict,
     simulate_regime_paths,
     simulate_rsssm_population,
 )
@@ -56,15 +63,15 @@ def target():
 # ---------------------------------------------------------------------------
 
 
-def test_same_seed_gives_the_same_data_and_truth(target):
-    data, truth = target
-    data2, truth2 = simulate_rsssm_population(1, TARGET_N, TARGET_T)
+def test_same_seed_gives_the_same_data_and_truth():
+    data, truth = simulate_rsssm_population(1, SLOW_N, 60)
+    data2, truth2 = simulate_rsssm_population(1, SLOW_N, 60)
     assert data.equals(data2)
     for name in (*PERSON_BLOCKS, "regimes", "lapses"):
         np.testing.assert_array_equal(getattr(truth, name), getattr(truth2, name))
     assert truth.small_gap_people == truth2.small_gap_people
 
-    data3, truth3 = simulate_rsssm_population(2, TARGET_N, TARGET_T)
+    data3, truth3 = simulate_rsssm_population(2, SLOW_N, 60)
     assert not np.array_equal(data["rt"], data3["rt"])
     assert not np.array_equal(truth.v, truth3.v)
 
@@ -119,11 +126,11 @@ def test_small_gap_people_scale_with_n_and_get_the_set_gap(n_participants):
         simulate_rsssm_population(3, 2, 20, RecoveryPopulation(n_small_gap=3))
 
 
-def test_mixed_sign_population_changes_only_the_shift(target):
-    _, truth = target
+def test_mixed_sign_population_changes_only_the_shift():
+    _, truth = simulate_rsssm_population(1, TARGET_N, 20)
     pop = RecoveryPopulation.mixed_sign()
     assert (pop.mu_shift, pop.sd_shift) == (0.15, 0.3)
-    _, mixed = simulate_rsssm_population(1, TARGET_N, TARGET_T, pop)
+    _, mixed = simulate_rsssm_population(1, TARGET_N, 20, pop)
     # The same standard-normal draws, on the new mean and spread.
     np.testing.assert_allclose(
         (mixed.log_a_shift - 0.15) / 0.3, (truth.log_a_shift - 0.3) / 0.15
@@ -246,13 +253,13 @@ def test_options_leave_the_other_blocks_unchanged(target):
     for name in PERSON_BLOCKS:
         np.testing.assert_array_equal(getattr(short, name), getattr(truth, name))
     # Fewer people: the first people's continuous draws are unchanged.
-    _, few = simulate_rsssm_population(1, SLOW_N, TARGET_T)
+    _, few = simulate_rsssm_population(1, SLOW_N, 20)
     for name in ("z", "t", "log_a_baseline", "log_a_shift", "p_stay"):
         np.testing.assert_array_equal(getattr(few, name), getattr(truth, name)[:SLOW_N])
     np.testing.assert_array_equal(few.v[:, 0], truth.v[:SLOW_N, 0])
     # A global P changes P only.
     _, global_p = simulate_rsssm_population(
-        1, TARGET_N, TARGET_T, RecoveryPopulation(stay_logit_sd=0.0)
+        1, TARGET_N, 20, RecoveryPopulation(stay_logit_sd=0.0)
     )
     np.testing.assert_allclose(
         global_p.p_stay, np.broadcast_to(expit([2.2, 2.9]), (20, 2))
@@ -288,6 +295,13 @@ def test_lapses_replace_trials_with_uniform_responses(target):
     rt = lapsed["rt"].to_numpy()
     assert np.all((rt[lapses] >= 0) & (rt[lapses] <= LAPSE_UPPER))
     assert set(np.unique(lapsed["response"].to_numpy()[lapses])) == {-1.0, 1.0}
+    # Every lapsed trial is redrawn: a new RT and a coin-flip response.
+    assert np.all(rt[lapses] != data["rt"].to_numpy()[lapses])
+    response, base_response = lapsed["response"].to_numpy(), data["response"].to_numpy()
+    assert 0.35 < np.mean(response[lapses] != base_response[lapses]) < 0.65
+    # Uniform(0, 20): mean 10 (SE about 0.35 for 300 lapses), reaching near 20.
+    assert abs(rt[lapses].mean() - LAPSE_UPPER / 2) < 1.5
+    assert rt[lapses].max() > 0.75 * LAPSE_UPPER
     # Trials that did not lapse, and every true value, are unchanged.
     np.testing.assert_array_equal(rt[~lapses], data["rt"].to_numpy()[~lapses])
     for name in (*PERSON_BLOCKS, "regimes"):
@@ -346,9 +360,16 @@ def test_regime_paths_validate_P():
         ({"stay_logit_sd": -1.0}, "stay_logit_sd"),
         ({"n_small_gap": -1}, "n_small_gap"),
         ({"n_small_gap": 1.5}, "n_small_gap"),
+        ({"n_small_gap": True}, "n_small_gap"),
         ({"small_gap": 0.0}, "small_gap"),
+        ({"small_gap": math.inf}, "small_gap"),
         ({"p_outlier": 1.0}, "p_outlier"),
+        ({"p_outlier": math.nan}, "p_outlier"),
         ({"stay_logit_mean": (2.0, 2.0, 2.0)}, "stay_logit_mean"),
+        ({"stay_logit_mean": (2.0, math.nan)}, "stay_logit_mean"),
+        ({"mu_v0": math.nan}, "mu_v0"),
+        ({"mu_log_a": math.inf}, "mu_log_a"),
+        ({"sd_v0": math.inf}, "sd_v0"),
     ],
 )
 def test_population_rejects_invalid_values(changes, match):
@@ -361,8 +382,12 @@ def test_population_rejects_invalid_values(changes, match):
     [
         ({"seed": -1}, "seed"),
         ({"seed": 1.5}, "seed"),
+        ({"seed": True}, "seed"),
         ({"seed": 1, "n_participants": 0}, "n_participants"),
+        ({"seed": 1, "n_participants": 3.9}, "n_participants"),
+        ({"seed": 1, "n_participants": True}, "n_participants"),
         ({"seed": 1, "n_trials": 1}, "n_trials"),
+        ({"seed": 1, "n_trials": 10.7}, "n_trials"),
     ],
 )
 def test_simulate_rejects_invalid_sizes(kwargs, match):
@@ -371,8 +396,6 @@ def test_simulate_rejects_invalid_sizes(kwargs, match):
 
 
 def test_truth_to_dict_is_json_ready(target):
-    import json
-
     _, truth = target
     d = json.loads(json.dumps(truth.to_dict()))
     assert d["seed"] == 1 and d["n_participants"] == TARGET_N
@@ -380,6 +403,116 @@ def test_truth_to_dict_is_json_ready(target):
     assert d["small_gap_people"] == list(truth.small_gap_people)
     assert d["population"]["n_small_gap"] is None
     assert len(d["small_gap_people"]) == 4
+
+
+def test_default_population_is_the_design_table():
+    """The defaults are the default population of design §11.4, value by value."""
+    assert asdict(RecoveryPopulation()) == {
+        "mu_v0": 0.5,
+        "sd_v0": 0.3,
+        "mu_log_gap": math.log(1.5),
+        "sd_log_gap": 0.3,
+        "small_gap": 0.3,
+        "n_small_gap": None,
+        "mu_log_a": math.log(1.4),
+        "sd_log_a": 0.15,
+        "mu_shift": 0.3,
+        "sd_shift": 0.15,
+        "mu_logit_z": 0.1,
+        "sd_logit_z": 0.2,
+        "mu_log_t": math.log(0.3),
+        "sd_log_t": 0.2,
+        "stay_logit_mean": (2.2, 2.9),
+        "stay_logit_sd": 0.5,
+        "p_outlier": 0.0,
+    }
+
+
+def test_small_gap_option_sets_the_gap():
+    _, truth = simulate_rsssm_population(
+        3, TARGET_N, 2, RecoveryPopulation(small_gap=0.1)
+    )
+    np.testing.assert_allclose(truth.v_gap[list(truth.small_gap_people)], 0.1)
+
+
+def test_first_regime_is_uniform():
+    # 1,000 people: the SD of the share in regime 1 is about 0.016.
+    starts = np.concatenate(
+        [simulate_rsssm_population(s, TARGET_N, 2)[1].regimes[:, 0] for s in range(50)]
+    )
+    assert abs(starts.mean() - 0.5) < 0.06
+
+
+def test_trials_use_each_persons_values_and_a_fine_euler_step(monkeypatch):
+    """One simulator call and one seed per person, at a 1e-4 s step.
+
+    At ssm-simulators' default step of 1 ms the Euler scheme inflates a by
+    about 0.018 against the analytical likelihood.
+    """
+    from hssm.hmm._recovery import simulator as sim
+
+    calls = []
+    real = sim.simulate_data
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(sim, "simulate_data", spy)
+    T = 40
+    _, truth = simulate_rsssm_population(1, SLOW_N, T)
+    assert len(calls) == SLOW_N
+    assert len({c["random_state"] for c in calls}) == SLOW_N
+    for n, call in enumerate(calls):
+        regimes = truth.regimes[n]
+        np.testing.assert_array_equal(call["theta"]["v"], truth.v[n, regimes])
+        np.testing.assert_array_equal(call["theta"]["a"], truth.a[n, regimes])
+        np.testing.assert_array_equal(call["theta"]["z"], np.full(T, truth.z[n]))
+        np.testing.assert_array_equal(call["theta"]["t"], np.full(T, truth.t[n]))
+        assert call["delta_t"] == DDM_DELTA_T == 1e-4
+        assert call["max_t"] == DDM_MAX_T == 100.0
+
+
+def test_a_persons_trials_change_only_with_their_own_values():
+    T = 60
+    data, truth = simulate_rsssm_population(1, SLOW_N, T)
+    data0, _ = simulate_rsssm_population(
+        1, SLOW_N, T, RecoveryPopulation(n_small_gap=0)
+    )
+    rt = data["rt"].to_numpy().reshape(SLOW_N, T)
+    rt0 = data0["rt"].to_numpy().reshape(SLOW_N, T)
+    small = list(truth.small_gap_people)
+    others = np.setdiff1d(np.arange(SLOW_N), small)
+    np.testing.assert_array_equal(rt[others], rt0[others])
+    assert not np.array_equal(rt[small], rt0[small])
+
+
+def test_trials_without_a_response_or_cut_at_the_walk_limit_raise(monkeypatch):
+    from hssm.hmm._recovery import simulator as sim
+
+    t = np.array([0.3])
+    sim._check_ddm_trials(np.array([[0.8, DDM_MAX_T - 1.5]]), t)
+    with pytest.raises(RuntimeError, match="limit"):
+        sim._check_ddm_trials(np.array([[0.8, DDM_MAX_T - 0.5]]), t)
+    with pytest.raises(RuntimeError, match="without a response"):
+        sim._check_ddm_trials(np.array([[-999.0, 0.8]]), t)
+    # With walks cut at 3 s, slow trials come back at the limit and raise.
+    monkeypatch.setattr(sim, "DDM_MAX_T", 3.0)
+    with pytest.raises(RuntimeError, match="limit"):
+        simulate_rsssm_population(1, 2, 300)
+
+
+def test_population_values_are_stored_as_python_numbers():
+    pop = RecoveryPopulation(
+        n_small_gap=np.int64(1),
+        mu_v0=np.float32(0.5),
+        stay_logit_mean=np.array([2.0, 3.0]),
+    )
+    assert type(pop.n_small_gap) is int and type(pop.mu_v0) is float
+    assert pop.stay_logit_mean == (2.0, 3.0)
+    hash(pop)  # frozen and hashable, even from an array
+    _, truth = simulate_rsssm_population(1, 3, 5, pop)
+    assert json.loads(json.dumps(truth.to_dict()))["population"]["n_small_gap"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -452,7 +585,8 @@ def test_log_likelihood_prefers_the_truth(no_pooling_case):
 def test_infer_regimes_recovers_the_simulated_regimes(no_pooling_case):
     """At the true values, FFBS beats guessing each person's majority regime.
 
-    Not for the small-gap people, whose regimes differ by 0.3 in drift only.
+    Not for the small-gap person, whose regimes differ by only 0.3 in drift
+    (and by a's shift).
     """
     model, truth = no_pooling_case
     idata = _truth_posterior(truth, "none", n_draws=100)
@@ -603,13 +737,20 @@ def test_gate_report_passes_well_mixed_chains_and_flags_failures(small_truth):
     assert not any(name.startswith("coverage") for name in gates)  # over seeds
     assert report["recovery"]["v"]["n_values"] == 20
     assert report["convergence"]["person"]["n_values"] == 60
-    np.testing.assert_allclose(report["regime_paths"]["balanced_accuracy"], 1.0)
+    # People who never visit a regime in these 20 trials are not judged.
+    accuracy = np.asarray(report["regime_paths"]["balanced_accuracy"])
+    np.testing.assert_allclose(accuracy[~np.isnan(accuracy)], 1.0)
+    never = np.flatnonzero(np.isnan(accuracy).all(axis=0))
+    assert report["regime_paths"]["not_judged"] == never.tolist() != []
 
     # Divergences, a stuck chain and a swapped regime path in one chain fail.
     stuck = {k: v.copy() for k, v in draws.items()}
     stuck["z"][0] += 0.3
     swapped = probs.copy()
-    swapped[2, 5] = 1.0 - swapped[2, 5]
+    # A person who visits both regimes in these 20 trials, swapped in chain 2.
+    n1 = t.regimes.sum(axis=1)
+    person = int(np.flatnonzero((n1 > 0) & (n1 < t.n_trials))[0])
+    swapped[2, person] = 1.0 - swapped[2, person]
     bad = gate_report(
         _fit_like(stuck, divergences=3),
         t,
@@ -620,35 +761,53 @@ def test_gate_report_passes_well_mixed_chains_and_flags_failures(small_truth):
     assert bad["pass"] is False and bad["only_ess_failed"] is False
     assert bad["gates"]["divergences"] == {"value": 3, "threshold": 0, "pass": False}
     assert bad["gates"]["person_rhat"]["pass"] is False
-    assert bad["gates"]["label_flips"]["value"] == [5]
-    assert bad["regime_paths"]["per_chain"] == [[], [], [5], []]
+    assert bad["gates"]["label_flips"]["value"] == [person]
+    assert bad["regime_paths"]["per_chain"] == [[], [], [person], []]
+
+
+_GATE_NAMES = (
+    "divergences",
+    "group_rhat",
+    "group_ess",
+    "person_ess",
+    "person_rhat",
+    "person_rhat_above_1.02",
+    "label_flips",
+)
 
 
 @pytest.mark.parametrize(
-    ("failed", "expected"),
+    ("failed", "unjudged", "not_applicable", "expected"),
     [
-        ((), False),
-        (("person_ess",), True),
-        (("group_ess", "person_ess"), True),
-        (("person_ess", "person_rhat"), False),
-        (("person_ess", "divergences"), False),
-        (("label_flips",), False),
+        ((), (), (), False),
+        (("person_ess",), (), (), True),
+        (("group_ess", "person_ess"), (), (), True),
+        (("person_ess", "person_rhat"), (), (), False),
+        (("person_ess", "person_rhat_above_1.02"), (), (), False),
+        (("group_ess", "group_rhat"), (), (), False),
+        (("person_ess", "divergences"), (), (), False),
+        (("label_flips",), (), (), False),
+        # A gate that applies but was not judged: not "only ESS".
+        (("person_ess",), ("label_flips",), (), False),
+        # Full pooling: no person-level nodes, so those gates do not apply.
+        (
+            ("group_ess",),
+            ("person_ess", "person_rhat", "person_rhat_above_1.02"),
+            ("person_ess", "person_rhat", "person_rhat_above_1.02"),
+            True,
+        ),
     ],
 )
-def test_only_ess_failed_marks_a_seed_for_the_2000_draw_rerun(failed, expected):
+def test_only_ess_failed_marks_a_seed_for_the_2000_draw_rerun(
+    failed, unjudged, not_applicable, expected
+):
     from hssm.hmm._recovery.gates import _only_ess_failed
 
-    names = (
-        "divergences",
-        "group_rhat",
-        "group_ess",
-        "person_ess",
-        "person_rhat",
-        "label_flips",
-    )
-    gates = {name: {"pass": name not in failed} for name in names}
-    gates["person_rhat_above_1.02"] = {"pass": None}
-    assert _only_ess_failed(gates) is expected
+    gates = {
+        name: {"pass": None if name in unjudged else name not in failed}
+        for name in _GATE_NAMES
+    }
+    assert _only_ess_failed(gates, not_applicable) is expected
 
 
 def test_gate_report_without_group_or_person_nodes(small_truth):
@@ -666,17 +825,30 @@ def test_gate_report_without_group_or_person_nodes(small_truth):
 def test_balanced_accuracy_of_regime_paths():
     true = np.array([[0, 0, 0, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0, 0, 0]])
     exact = true.astype(float)
-    assert balanced_accuracy(exact, true).tolist() == [1.0, 1.0]
-    assert balanced_accuracy(1.0 - exact, true).tolist() == [0.0, 0.0]
+    # Person 1 never visits regime 1: no balanced accuracy, not judged.
+    assert balanced_accuracy(exact, true)[0] == 1.0
+    assert np.isnan(balanced_accuracy(exact, true)[1])
+    assert np.isnan(balanced_accuracy(np.zeros_like(exact), true)[1])
+    assert balanced_accuracy(1.0 - exact, true)[0] == 0.0
     # Calling everything one regime scores 0.5, however unbalanced the path.
     assert balanced_accuracy(np.ones_like(exact), true)[0] == 0.5
+    assert balanced_accuracy(np.zeros_like(exact), true)[0] == 0.5
     # One miss in each regime: (2/3 + 4/5) / 2.
     p = exact.copy()
     p[0, 0], p[0, 3] = 0.9, 0.1
     assert balanced_accuracy(p, true)[0] == pytest.approx((2 / 3 + 4 / 5) / 2)
-    # The 0.5 threshold is strict; extra leading axes are chains.
+    # The 0.5 threshold is strict: 0.5 calls regime 0, 0.51 regime 1.
+    assert balanced_accuracy(np.full((2, 8), 0.5), true)[0] == 0.5
+    q = np.where(true == 1, 0.51, 0.5)
+    assert balanced_accuracy(q, true)[0] == 1.0
+    # Extra leading axes are chains; a minimum count can be raised.
     assert balanced_accuracy(np.full((3, 2, 8), 0.5), true).shape == (3, 2)
-    assert balanced_accuracy(np.full((2, 8), 0.5), true)[1] == 1.0
+    assert np.isnan(balanced_accuracy(exact, true, min_trials=4)[0])
+    assert balanced_accuracy(exact, true, min_trials=3)[0] == 1.0
+    with pytest.raises(ValueError, match="finite"):
+        balanced_accuracy(np.where(true == 1, np.nan, 0.0), true)
+    with pytest.raises(ValueError, match="shape"):
+        balanced_accuracy(exact[:, :5], true)
 
 
 def test_regime_path_flips_below_0_4_in_any_chain():
@@ -756,6 +928,7 @@ def test_posterior_summary_and_99_coverage(small_truth):
     assert set(summary["a"]) == {
         "truth",
         "mean",
+        "per_person",
         "q0.005",
         "q0.05",
         "q0.5",
@@ -790,3 +963,336 @@ def test_gate_report_keeps_what_other_gate_definitions_need(small_truth):
         assert shift["against_truth"]["flipped"] == []
     assert set(report["posterior_summary"]) == {"v", "a", "z", "t", "p_stay"}
     assert report["regime_paths"] is None  # no regime paths given
+
+
+# ---------------------------------------------------------------------------
+# Each gate failing on its own
+# ---------------------------------------------------------------------------
+
+
+def _rows(n, r_hat=1.0, bulk=1000.0, tail=1000.0):
+    return [
+        {"param": f"x[{i}]", "ess_bulk": bulk, "ess_tail": tail, "r_hat": r_hat}
+        for i in range(n)
+    ]
+
+
+def _conv(group_rows=None, person_rows=None, divergences=0):
+    from hssm.hmm._recovery.gates import _summarise
+
+    group_rows = _rows(4) if group_rows is None else group_rows
+    person_rows = _rows(20) if person_rows is None else person_rows
+    return {
+        "divergences": divergences,
+        "group": _summarise(group_rows),
+        "person": _summarise(person_rows),
+    }
+
+
+def _with(rows, i, **values):
+    rows = [dict(r) for r in rows]
+    rows[i].update(values)
+    return rows
+
+
+_NO_FLIPS = {"flipped": []}
+
+# Each case: the convergence summary, the regime paths, the gate that fails.
+_ALONE = {
+    "divergences": (lambda: _conv(divergences=1), _NO_FLIPS),
+    "group_rhat": (
+        lambda: _conv(group_rows=_with(_rows(4), 2, r_hat=1.021)),
+        _NO_FLIPS,
+    ),
+    "group_rhat_nan": (
+        lambda: _conv(group_rows=_with(_rows(4), 2, r_hat=math.nan)),
+        _NO_FLIPS,
+    ),
+    "group_ess_bulk": (
+        lambda: _conv(group_rows=_with(_rows(4), 1, ess_bulk=399.0)),
+        _NO_FLIPS,
+    ),
+    "group_ess_tail": (
+        lambda: _conv(group_rows=_with(_rows(4), 1, ess_tail=399.0)),
+        _NO_FLIPS,
+    ),
+    "person_ess_bulk": (
+        lambda: _conv(person_rows=_with(_rows(20), 7, ess_bulk=399.0)),
+        _NO_FLIPS,
+    ),
+    "person_ess_tail": (
+        lambda: _conv(person_rows=_with(_rows(20), 7, ess_tail=399.0)),
+        _NO_FLIPS,
+    ),
+    "person_ess_nan": (
+        lambda: _conv(person_rows=_with(_rows(20), 7, ess_tail=math.nan)),
+        _NO_FLIPS,
+    ),
+    # One of 20 values above 1.05: 5% above 1.02, which the 5% rule allows.
+    "person_rhat": (
+        lambda: _conv(person_rows=_with(_rows(20), 3, r_hat=1.051)),
+        _NO_FLIPS,
+    ),
+    # Two of 20 values at 1.03: 10% above 1.02, none above 1.05.
+    "person_rhat_above_1.02": (
+        lambda: _conv(
+            person_rows=_with(_with(_rows(20), 3, r_hat=1.03), 4, r_hat=1.03)
+        ),
+        _NO_FLIPS,
+    ),
+    "label_flips": (lambda: _conv(), {"flipped": [3]}),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_ALONE))
+def test_each_gate_fails_on_its_own(case):
+    from hssm.hmm._recovery.gates import _only_ess_failed
+
+    conv, paths = _ALONE[case][0](), _ALONE[case][1]
+    gates = judge_gates(conv, paths)
+    failing = case.removesuffix("_bulk").removesuffix("_tail").removesuffix("_nan")
+    assert gates[failing]["pass"] is False
+    assert all(g["pass"] is True for name, g in gates.items() if name != failing)
+    assert seed_verdict(gates) is False
+    assert _only_ess_failed(gates) is (failing in ("group_ess", "person_ess"))
+
+
+def test_gates_at_their_thresholds_pass():
+    rows = _with(_with(_rows(20, bulk=400.0, tail=400.0), 3, r_hat=1.05), 4, r_hat=1.0)
+    conv = _conv(
+        group_rows=_rows(4, r_hat=1.02, bulk=400.0, tail=400.0), person_rows=rows
+    )
+    gates = judge_gates(conv, _NO_FLIPS)
+    assert all(g["pass"] is True for g in gates.values())
+    assert seed_verdict(gates) is True
+    # 1 of 20 values above 1.02 is exactly the 5% the rule allows.
+    assert gates["person_rhat_above_1.02"]["value"] == 0.05
+
+
+def test_a_seed_is_undecided_without_regime_paths_and_levels_can_be_empty():
+    gates = judge_gates(_conv(), None)
+    assert gates["label_flips"]["pass"] is None
+    assert seed_verdict(gates) is None
+    # Full pooling: no person-level nodes, so those gates do not apply.
+    conv = {"divergences": 0, "group": _conv()["group"], "person": None}
+    gates = judge_gates(conv, _NO_FLIPS)
+    na = ["person_ess", "person_rhat", "person_rhat_above_1.02"]
+    assert all(gates[name]["pass"] is None for name in na)
+    assert seed_verdict(gates, na) is True
+
+
+def test_gate_thresholds_are_read_when_called(monkeypatch):
+    monkeypatch.setitem(GATE_THRESHOLDS, "flip_balanced_accuracy_min", 0.6)
+    assert regime_path_flips(np.array([[0.55, 0.65]]))["flipped"] == [0]
+    gates = judge_gates(_conv(), {"flipped": []})
+    assert gates["label_flips"]["threshold"] == 0.6
+    monkeypatch.setitem(GATE_THRESHOLDS, "coverage_quantile", 0.05)
+    assert coverage_threshold(120) == 102
+    monkeypatch.setitem(GATE_THRESHOLDS, "regime_prob_threshold", 0.95)
+    true = np.array([[0, 0, 1, 1]])
+    assert balanced_accuracy(np.array([[0.1, 0.1, 0.9, 0.9]]), true)[0] == 0.5
+
+
+def test_gate_report_alone_on_ess_marks_the_seed_for_a_rerun(small_truth):
+    """Autocorrelated chains (AR(1), phi 0.8): bulk ESS under 400, R-hat fine."""
+    rng = np.random.default_rng(11)
+    t = small_truth
+    draws = {
+        name: _draws_around(getattr(t, name), 0.05, rng)
+        for name in ("v", "a", "z", "t")
+    }
+    draws["P"] = _draws_around(t.P[0], 0.01, rng)
+    phi, eps = 0.8, rng.standard_normal((4, 500, 10))
+    ar = np.empty_like(eps)
+    ar[:, 0] = eps[:, 0]
+    for i in range(1, 500):
+        ar[:, i] = phi * ar[:, i - 1] + math.sqrt(1 - phi**2) * eps[:, i]
+    draws["z"] = t.z + 0.01 * ar
+    probs = np.broadcast_to(t.regimes, (4, *t.regimes.shape)).astype(float)
+    report = gate_report(
+        _fit_like(draws),
+        t,
+        group_vars=["P"],
+        person_vars=["v", "a", "z", "t"],
+        regime_probs=probs,
+    )
+    failed = [name for name, g in report["gates"].items() if g["pass"] is False]
+    assert failed == ["person_ess"], report["gates"]
+    assert report["pass"] is False and report["only_ess_failed"] is True
+
+
+def test_gate_report_fails_group_rhat_from_one_shifted_chain(small_truth):
+    rng = np.random.default_rng(12)
+    t = small_truth
+    draws = {
+        name: _draws_around(getattr(t, name), 0.05, rng)
+        for name in ("v", "a", "z", "t")
+    }
+    draws["P"] = _draws_around(t.P[0], 0.01, rng)
+    draws["P"][1] += 0.01  # one chain sits 1 SD away
+    report = gate_report(
+        _fit_like(draws), t, group_vars=["P"], person_vars=["v", "a", "z", "t"]
+    )
+    assert report["gates"]["group_rhat"]["pass"] is False
+    assert report["convergence"]["group"]["max_rhat"] > 1.02
+    assert report["only_ess_failed"] is False
+
+
+# ---------------------------------------------------------------------------
+# Interval widths, signs and inputs
+# ---------------------------------------------------------------------------
+
+
+def _at_quantile(truth_value, q, rng, n_chains=4, n_draws=500):
+    """Draws whose empirical ``q`` quantile is exactly the truth, per value."""
+    value = np.asarray(truth_value, dtype=float)
+    noise = rng.standard_normal((n_chains, n_draws, *value.shape))
+    noise -= np.quantile(noise.reshape(-1, *value.shape), q, axis=0)
+    return value + noise
+
+
+def test_coverage_counts_the_set_interval_width(small_truth):
+    rng = np.random.default_rng(13)
+    t = small_truth
+    # The truth at the 3rd percentile: outside 90% and 93%, inside 95% and 99%.
+    fit = _fit_like({"a": _at_quantile(t.a, 0.03, rng)})
+    rec = recovery_report(fit, t, blocks=("a",))
+    assert rec["a"]["n_covered"] == 0 and rec["a"]["n_covered_99"] == 20
+    assert recovery_report(fit, t, blocks=("a",), prob=0.93)["a"]["n_covered"] == 0
+    assert recovery_report(fit, t, blocks=("a",), prob=0.95)["a"]["n_covered"] == 20
+    summary = posterior_summary(fit, t, blocks=("a",))["a"]
+    assert np.all(np.asarray(summary["q0.05"]) > t.a)
+    assert np.all(np.asarray(summary["q0.005"]) < t.a)
+
+
+def test_shift_intervals_use_the_set_width():
+    rng = np.random.default_rng(14)
+    x = np.zeros((2, 500, 1, 2))
+    # Chain 0: zero at the 3rd percentile of the shift; chain 1: at the 97th.
+    x[0, :, 0, 1] = _at_quantile(0.0, 0.03, rng, n_chains=1)[0]
+    x[1, :, 0, 1] = _at_quantile(0.0, 0.97, rng, n_chains=1)[0]
+    lo = np.asarray(chain_shift_intervals(x)["lo"])
+    np.testing.assert_allclose(lo[:, 0], np.quantile(x[..., 0, 1], 0.05, axis=1))
+    assert lo[0, 0] > 0 and np.asarray(chain_shift_intervals(x, 0.99)["lo"])[0, 0] < 0
+    assert label_flips(x) == [0] and label_flips(x, prob=0.99) == []
+    one = x[:1]
+    assert flips_against_truth(one, np.array([-0.1]))["flipped"] == [0]
+    assert flips_against_truth(one, np.array([-0.1]), prob=0.99)["flipped"] == []
+
+
+def test_prob_sign_as_truth_uses_the_true_sign():
+    rng = np.random.default_rng(15)
+    x = np.zeros((2, 400, 2, 2))
+    x[:, :, 0, 1] = 0.5 + 0.05 * rng.standard_normal((2, 400))
+    x[:, :, 1, 1] = -0.5 + 0.05 * rng.standard_normal((2, 400))
+    p = flips_against_truth(x, np.array([-0.4, -0.4]))["prob_sign_as_truth"]
+    assert p == [0.0, 1.0]
+
+
+def test_named_nodes_must_exist(small_truth):
+    rng = np.random.default_rng(16)
+    t = small_truth
+    draws = {name: _draws_around(getattr(t, name), 0.05, rng) for name in ("v", "z")}
+    draws["P"] = _draws_around(t.P[0], 0.01, rng)
+    fit = _fit_like(draws)
+    with pytest.raises(KeyError, match="typo"):
+        gate_report(fit, t, group_vars=["P"], person_vars=["v", "typo"])
+    with pytest.raises(KeyError, match=r"\['p'\]"):
+        gate_report(fit, t, group_vars=["p"], person_vars=["v"])
+    with pytest.raises(ValueError, match="at least one"):
+        gate_report(fit, t, group_vars=[], person_vars=[])
+
+
+def test_shapes_that_fit_both_readings_need_to_be_named():
+    """With N = K = 2, a node of shape (2,) is per person or per regime."""
+    _, truth = simulate_rsssm_population(1, 2, 20)
+    rng = np.random.default_rng(17)
+    one_a = np.stack([np.full((4, 50), 1.0), np.full((4, 50), 2.0)], axis=-1)
+    post = _fit_like({"a": one_a, "v": _draws_around(truth.v, 0.05, rng, n_draws=50)})[
+        "posterior"
+    ].to_dataset()
+    with pytest.raises(ValueError, match="fits both"):
+        person_draws(post, "a", truth.a.shape)
+    per_person = person_draws(post, "a", truth.a.shape, per_person=True)
+    np.testing.assert_array_equal(per_person[0, 0], [[1.0, 1.0], [2.0, 2.0]])
+    shared = person_draws(post, "a", truth.a.shape, per_person=False)
+    np.testing.assert_array_equal(shared[0, 0], [[1.0, 2.0], [1.0, 2.0]])
+    with pytest.raises(ValueError, match="not one shared value"):
+        person_draws(post, "v", truth.v.shape, per_person=False)
+
+
+def test_a_node_the_same_in_both_regimes_is_per_person(small_truth):
+    t = small_truth
+    a = np.broadcast_to(t.a[:, 0], (4, 500, 10)).copy()
+    post = _fit_like({"a": a})["posterior"].to_dataset()
+    x = person_draws(post, "a", t.a.shape)
+    np.testing.assert_array_equal(x[0, 0, :, 1], t.a[:, 0])
+
+
+def test_regime_paths_are_checked_and_counted(small_truth):
+    rng = np.random.default_rng(18)
+    t = small_truth
+    draws = {
+        name: _draws_around(getattr(t, name), 0.05, rng)
+        for name in ("v", "a", "z", "t")
+    }
+    draws["P"] = _draws_around(t.P[0], 0.01, rng)
+    fit = _fit_like(draws)
+    nodes = {"group_vars": ["P"], "person_vars": ["v", "a", "z", "t"]}
+    probs = np.broadcast_to(t.regimes, (4, *t.regimes.shape)).astype(float)
+    with pytest.raises(ValueError, match="chain, N, T"):
+        gate_report(fit, t, **nodes, regime_probs=probs[0])
+    nan = probs.copy()
+    nan[0, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        gate_report(fit, t, **nodes, regime_probs=nan)
+    paths = gate_report(fit, t, **nodes, regime_probs=probs)["regime_paths"]
+    n1 = t.regimes.sum(axis=1)
+    np.testing.assert_array_equal(
+        paths["n_trials_per_regime"], np.stack([20 - n1, n1], 1)
+    )
+    few = np.flatnonzero(np.minimum(20 - n1, n1) < 10)
+    assert paths["few_trials"] == few.tolist() and len(few) > 0
+    never = np.flatnonzero(np.minimum(20 - n1, n1) == 0)
+    assert paths["not_judged"] == never.tolist()
+
+
+def test_regime_path_flips_leave_unjudged_people_out():
+    accuracy = np.array([[0.9, np.nan, 0.3], [0.8, np.nan, 0.7]])
+    flips = regime_path_flips(accuracy)
+    assert flips["flipped"] == [2] and flips["not_judged"] == [1]
+    with pytest.raises(ValueError, match="chain, N"):
+        regime_path_flips(accuracy[0])
+
+
+def test_pooled_recovery_gate_refuses_what_it_cannot_judge():
+    def rep(blocks):
+        return {
+            "recovery": {
+                b: {"n_covered": 36, "n_values": 40, "rmse": 0.2} for b in blocks
+            }
+        }
+
+    with pytest.raises(ValueError, match="at least one"):
+        pooled_recovery_gate([])
+    with pytest.raises(ValueError, match="missing from 1 of 2"):
+        pooled_recovery_gate([rep("va"), rep("v")], blocks=("v", "a"))
+    with pytest.raises(ValueError, match="missing from 2 of 2"):
+        pooled_recovery_gate([rep("v"), rep("v")], blocks=("v", "a"))
+    with pytest.raises(ValueError, match="baselines"):
+        pooled_recovery_gate([rep("v"), rep("v")], blocks=("v",), baselines=[rep("v")])
+    # Full pooling: no block fitted per person, so recovery is not gated.
+    pooled = pooled_recovery_gate([rep("va")], blocks=())
+    assert pooled["pass"] is None and pooled["blocks"]["v"]["gated"] is False
+
+
+def test_rmse_ratio_gate_fails_above_1_10():
+    def rep(rmse):
+        return {"recovery": {"v": {"n_covered": 40, "n_values": 40, "rmse": rmse}}}
+
+    base = [rep(0.2), rep(0.2), rep(0.2)]
+    worse = pooled_recovery_gate([rep(0.24)] * 3, blocks=("v",), baselines=base)
+    assert worse["blocks"]["v"]["rmse_ratio_geomean"] == pytest.approx(1.2)
+    assert worse["blocks"]["v"]["rmse_pass"] is False and worse["pass"] is False
+    edge = pooled_recovery_gate([rep(0.22)] * 3, blocks=("v",), baselines=base)
+    assert edge["blocks"]["v"]["rmse_pass"] is True and edge["pass"] is True
