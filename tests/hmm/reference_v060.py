@@ -113,7 +113,7 @@ def _log_P_np(posterior, c: int, d: int, n: int) -> np.ndarray:
     """0.6.0's ``log(P + 1e-300)``; participant ``n``'s matrix when P is per person."""
     P = np.asarray(posterior["P"].values[c, d], dtype=float)
     if P.ndim == 3:
-        P = P[n]
+        P = P[0] if P.shape[0] == 1 else P[n]
     return np.log(P + 1e-300)
 
 

@@ -565,11 +565,33 @@ def test_posthoc_rejects_P_with_the_wrong_participant_count(n_rows):
         idata["posterior"]["P"].values[:, :, None], (2, 6, n_rows, K, K)
     )
     idata["posterior"]["P"] = xr.DataArray(P, dims=("chain", "draw", "q", "i", "j"))
-    match = r"must be \(chain, draw, 2, 2\) or \(chain, draw, 3, 2, 2\)"
+    match = (
+        r"must be \(chain, draw, 2, 2\), \(chain, draw, 1, 2, 2\) or "
+        r"\(chain, draw, 3, 2, 2\)"
+    )
     with pytest.raises(ValueError, match=match):
         model.infer_regimes(idata, n_draws=2, seed=0)
     with pytest.raises(ValueError, match=match):
         model.compute_log_likelihood(idata)
+
+
+def test_posthoc_takes_a_shared_P_as_1KK():
+    """A posterior P of shape (chain, draw, 1, K, K) is shared by everybody."""
+    model = _ragged_no_pooling_model()
+    idata = _posterior(model)
+    model.compute_log_likelihood(idata)
+    want_ll = idata["log_likelihood"]["obs"].values.copy()
+    want = model.infer_regimes(idata, n_draws=6, seed=1)["posterior_regimes"]
+
+    P = idata["posterior"]["P"].values[:, :, None]
+    idata["posterior"]["P"] = xr.DataArray(P, dims=("chain", "draw", "q", "i", "j"))
+    model.compute_log_likelihood(idata)
+    got = model.infer_regimes(idata, n_draws=6, seed=1)["posterior_regimes"]
+    np.testing.assert_array_equal(idata["log_likelihood"]["obs"].values, want_ll)
+    np.testing.assert_array_equal(got["regimes"].values, want["regimes"].values)
+    np.testing.assert_allclose(
+        want_ll, v060.log_likelihood_np(model, idata), rtol=1e-12, atol=1e-12
+    )
 
 
 def test_padded_trials_stay_unassigned_with_per_person_P():

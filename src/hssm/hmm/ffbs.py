@@ -156,17 +156,20 @@ def _log_pi0_for_draw(model: RSSSM, posterior, chain: int, draw: int) -> np.ndar
 
 
 def _log_P_for_draw(model: RSSSM, posterior, chain: int, draw: int) -> np.ndarray:
-    """Log transition matrix for one draw: ``(K, K)`` shared or ``(N, K, K)``.
+    """Log transition matrix for one draw.
 
-    The 1e-300 floor keeps an exact-zero transition finite, as for ``pi0``.
+    ``(K, K)`` or ``(1, K, K)`` when shared by all participants, ``(N, K, K)``
+    when per participant; the caller broadcasts a shared one.  The 1e-300 floor
+    keeps an exact-zero transition finite, as for ``pi0``.
     """
     K, N = model.K, model.n_participants
     P = np.asarray(posterior["P"].values[chain, draw], dtype=float)
-    if P.shape not in ((K, K), (N, K, K)):
+    if P.shape not in ((K, K), (1, K, K), (N, K, K)):
         raise ValueError(
-            f"The posterior's `P` must be (chain, draw, {K}, {K}) or "
-            f"(chain, draw, {N}, {K}, {K}) for K = {K} regimes and N = {N} "
-            f"participants; got (chain, draw, {', '.join(map(str, P.shape))})."
+            f"The posterior's `P` must be (chain, draw, {K}, {K}), "
+            f"(chain, draw, 1, {K}, {K}) or (chain, draw, {N}, {K}, {K}) for "
+            f"K = {K} regimes and N = {N} participants; got "
+            f"(chain, draw, {', '.join(map(str, P.shape))})."
         )
     return np.log(P + 1e-300)
 
