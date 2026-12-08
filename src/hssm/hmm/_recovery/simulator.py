@@ -7,13 +7,14 @@ regimes. On the link scales (identity for v, log for a and t, logit for z and
 the stay probabilities):
 
 - ``v(n, 0) ~ N(mu_v0, sd_v0)`` and ``v(n, 1) = v(n, 0) + gap(n)`` with
-  ``log gap(n) ~ N(mu_log_gap, sd_log_gap)``, except for the *small-gap people*
-  (a share ``small_gap_fraction`` of the population, rounded half up), whose gap
-  is set to ``small_gap``;
+  ``log gap(n) ~ N(mu_log_gap, sd_log_gap)``, except for the ``n_small_gap``
+  *small-gap people* (by default 20% of N, rounded: 4 at N = 20, 1 at N = 6),
+  whose gap is set to ``small_gap``;
 - ``log a(n, k) = b(n) -/+ d(n) / 2`` with baseline ``b(n) ~ N(mu_log_a,
-  sd_log_a)`` and shift ``d(n) ~ N(mu_shift, sd_shift)``; for a share
-  ``negative_shift_fraction`` of the people the drawn shift is negated, so that
-  shifts of both signs occur;
+  sd_log_a)`` and shift ``d(n) ~ N(mu_shift, sd_shift)``. The default shift is
+  positive for nearly everyone; :meth:`RecoveryPopulation.mixed_sign` draws
+  ``d ~ N(0.15, 0.3)``, negative for about a third of the people, and a mean and
+  spread of 0 make a the same in both regimes;
 - ``logit z(n) ~ N(mu_logit_z, sd_logit_z)`` and ``log t(n) ~ N(mu_log_t,
   sd_log_t)``, the same in both regimes;
 - ``logit P(n)[k, k] ~ N(stay_logit_mean[k], stay_logit_sd)``; a spread of 0
@@ -25,8 +26,8 @@ the stay probabilities):
 
 The defaults are the target population of the spike (math note §8.1). Each
 block draws from its own random stream, spawned from ``seed``, so changing one
-option leaves every other block's draws unchanged (``negative_shift_fraction``
-changes only the signs of the shifts, ``n_trials`` leaves the people's
+option leaves every other block's draws unchanged (the mixed-sign population
+has the same people apart from a's shift, ``n_trials`` leaves the people's
 parameters unchanged, and the first ``m`` people's continuous draws do not
 depend on ``n_participants``).
 """
@@ -56,6 +57,8 @@ SLOW_TEST_SIZE: dict[str, int] = {"n_participants": 6, "n_trials": 150}
 TARGET_SAMPLING: dict[str, int] = {"chains": 4, "draws": 1000, "tune": 1000}
 #: Sampling budget of the pytest slow tests.
 SLOW_TEST_SAMPLING: dict[str, int] = {"chains": 2, "draws": 500, "tune": 500}
+#: Default share of small-gap people.
+SMALL_GAP_SHARE = 0.2
 
 # One random stream per block (see the module docstring). Append new streams at
 # the end: inserting one would change the draws of every block after it.
@@ -65,7 +68,7 @@ _STREAMS = (
     "small_gap_people",
     "log_a_baseline",
     "log_a_shift",
-    "negative_shift_people",
+    "negative_shift_people",  # unused; kept so the later streams keep their draws
     "logit_z",
     "log_t",
     "stay_logit",
@@ -89,13 +92,14 @@ _SPREADS = (
 class RecoveryPopulation:
     """Population values of the recovery simulator, on the link scales.
 
-    The defaults are the target population (design §11.4). Use
-    :meth:`identical` for a population where everyone is the same, and
-    :func:`dataclasses.replace` for the other options, e.g.
-    ``replace(RecoveryPopulation(), stay_logit_sd=0.0)`` for one global P,
-    ``stay_logit_sd=1.0`` for more spread in the switching rates,
-    ``negative_shift_fraction=0.5`` for a shifts of both signs, or
-    ``p_outlier=0.05`` for lapses.
+    The defaults are the *default population* (design §11.4). Every block's
+    mean and spread can be set, e.g. ``RecoveryPopulation(sd_logit_z=0.0)``
+    gives everyone the same z and ``RecoveryPopulation(mu_shift=0.0,
+    sd_shift=0.0)`` the same a in both regimes. Use :meth:`identical` for a
+    population where everyone is the same, :meth:`mixed_sign` for a shifts of
+    both signs, ``stay_logit_sd=0.0`` for one global P (0.5 by default, 1.0 for
+    more spread in the switching rates), ``n_small_gap`` for the number of
+    small-gap people, and ``p_outlier=0.05`` for lapses.
     """
 
     mu_v0: float = 0.5
@@ -103,12 +107,11 @@ class RecoveryPopulation:
     mu_log_gap: float = math.log(1.5)
     sd_log_gap: float = 0.3
     small_gap: float = 0.3
-    small_gap_fraction: float = 0.2
+    n_small_gap: int | None = None
     mu_log_a: float = math.log(1.4)
     sd_log_a: float = 0.15
     mu_shift: float = 0.3
     sd_shift: float = 0.15
-    negative_shift_fraction: float = 0.0
     mu_logit_z: float = 0.1
     sd_logit_z: float = 0.2
     mu_log_t: float = math.log(0.3)
@@ -122,11 +125,13 @@ class RecoveryPopulation:
         for name in _SPREADS:
             if not getattr(self, name) >= 0:
                 raise ValueError(f"{name} must be >= 0, got {getattr(self, name)}.")
-        for name in ("small_gap_fraction", "negative_shift_fraction"):
-            if not 0.0 <= getattr(self, name) <= 1.0:
-                raise ValueError(
-                    f"{name} must be in [0, 1], got {getattr(self, name)}."
-                )
+        if self.n_small_gap is not None and not (
+            isinstance(self.n_small_gap, (int, np.integer)) and self.n_small_gap >= 0
+        ):
+            raise ValueError(
+                f"n_small_gap must be None or an integer >= 0, got "
+                f"{self.n_small_gap!r}."
+            )
         if not self.small_gap > 0:
             raise ValueError(f"small_gap must be > 0, got {self.small_gap}.")
         if not 0.0 <= self.p_outlier < 1.0:
@@ -141,14 +146,30 @@ class RecoveryPopulation:
     def identical(cls, **changes: Any) -> RecoveryPopulation:
         """Return a population where everyone is the same (all spreads 0).
 
-        No small-gap people and no negated shifts, so every person has the
-        population means and one global P. This is the only population on which
-        full pooling is judged.
+        No small-gap people, so every person has the population means and one
+        global P. This is the only population on which full pooling is judged.
         """
         values: dict[str, Any] = dict.fromkeys(_SPREADS, 0.0)
-        values.update(small_gap_fraction=0.0, negative_shift_fraction=0.0)
+        values.update(n_small_gap=0)
         values.update(changes)
         return cls(**values)
+
+    @classmethod
+    def mixed_sign(cls, **changes: Any) -> RecoveryPopulation:
+        """Return the mixed-sign population: a's shift ``d ~ N(0.15, 0.3)``.
+
+        About a third of the people have the larger a in the low-drift regime.
+        Everything else is the default population.
+        """
+        values: dict[str, Any] = {"mu_shift": 0.15, "sd_shift": 0.3}
+        values.update(changes)
+        return cls(**values)
+
+    def small_gap_count(self, n_participants: int) -> int:
+        """Return the number of small-gap people among ``n_participants``."""
+        if self.n_small_gap is None:
+            return count_of(SMALL_GAP_SHARE, n_participants)
+        return int(self.n_small_gap)
 
 
 @dataclass(frozen=True, eq=False)
@@ -171,7 +192,11 @@ class RecoveryTruth:
     regimes: np.ndarray
     lapses: np.ndarray
     small_gap_people: tuple[int, ...] = field(default=())
-    negative_shift_people: tuple[int, ...] = field(default=())
+
+    @property
+    def negative_shift_people(self) -> tuple[int, ...]:
+        """People whose a is larger in the low-drift regime (``d(n) < 0``)."""
+        return tuple(int(n) for n in np.flatnonzero(self.log_a_shift < 0))
 
     @property
     def n_participants(self) -> int:
@@ -333,19 +358,16 @@ def simulate_rsssm_population(
     # v: ascending in the regime, through a positive gap.
     v0 = pop.mu_v0 + pop.sd_v0 * rng["v0"].standard_normal(N)
     gap = np.exp(pop.mu_log_gap + pop.sd_log_gap * rng["log_gap"].standard_normal(N))
-    small = _choose_people(
-        rng["small_gap_people"], N, count_of(pop.small_gap_fraction, N)
-    )
+    n_small = pop.small_gap_count(N)
+    if n_small > N:
+        raise ValueError(f"n_small_gap={n_small} exceeds the number of people ({N}).")
+    small = _choose_people(rng["small_gap_people"], N, n_small)
     gap[small] = pop.small_gap
     v = np.stack([v0, v0 + gap], axis=1)
 
     # a: baseline plus a centred shift, log a(n, k) = b(n) -/+ d(n) / 2.
     b = pop.mu_log_a + pop.sd_log_a * rng["log_a_baseline"].standard_normal(N)
     d = pop.mu_shift + pop.sd_shift * rng["log_a_shift"].standard_normal(N)
-    negative = _choose_people(
-        rng["negative_shift_people"], N, count_of(pop.negative_shift_fraction, N)
-    )
-    d[negative] = -d[negative]
     a = np.exp(np.stack([b - d / 2, b + d / 2], axis=1))
 
     z = expit(pop.mu_logit_z + pop.sd_logit_z * rng["logit_z"].standard_normal(N))
@@ -410,6 +432,5 @@ def simulate_rsssm_population(
         regimes=regimes,
         lapses=lapses,
         small_gap_people=tuple(int(n) for n in small),
-        negative_shift_people=tuple(int(n) for n in negative),
     )
     return data, truth
