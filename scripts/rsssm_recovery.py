@@ -187,18 +187,70 @@ def _t_against_fastest_rt(idata, data, n_participants: int) -> dict[str, float]:
     }
 
 
+def _population(args: argparse.Namespace) -> RecoveryPopulation:
+    """Return the simulated population the arguments ask for."""
+    if args.population == "identical":
+        return RecoveryPopulation.identical(p_outlier=args.p_outlier)
+    return RecoveryPopulation(
+        stay_logit_sd=args.stay_logit_sd,
+        negative_shift_fraction=args.negative_shift_fraction,
+        p_outlier=args.p_outlier,
+    )
+
+
+def _judge(idata, truth, population, pooling, baseline, seed) -> dict[str, Any]:
+    """Return the gate report of one fit.
+
+    P(stay) has a coverage gate only when the true P is global; otherwise a
+    model with one global P is judged on it by RMSE only.
+    """
+    group_vars, person_vars = _nodes(pooling)
+    global_p_truth = population.stay_logit_sd == 0
+    baseline_rmse = None
+    if baseline is not None:
+        base = json.loads(Path(str(baseline).format(seed=seed)).read_text())
+        baseline_rmse = {k: v["rmse"] for k, v in base["report"]["recovery"].items()}
+    return gate_report(
+        idata,
+        truth,
+        group_vars=group_vars,
+        person_vars=person_vars,
+        coverage_blocks=["v", "a", "z", "t"] + (["p_stay"] if global_p_truth else []),
+        rmse_only_blocks=[] if global_p_truth else ["p_stay"],
+        baseline_rmse=baseline_rmse,
+    )
+
+
+def recompute(paths: list[Path]) -> None:
+    """Recompute the gate reports of saved fits without refitting.
+
+    Each report's posterior must have been saved next to it
+    (``--save-posterior``, ``<tag>.nc``); the data are simulated again from
+    the report's settings, which gives the same data.
+    """
+    import xarray as xr
+
+    for path in paths:
+        out = json.loads(path.read_text())
+        args = argparse.Namespace(**out["settings"])
+        population = _population(args)
+        _, truth = simulate_rsssm_population(
+            out["seed"], args.n_participants, args.n_trials, population
+        )
+        idata = xr.open_datatree(path.parent / f"{out['tag']}.nc")
+        out["report"] = _judge(
+            idata, truth, population, args.pooling, args.baseline, out["seed"]
+        )
+        out["report_recomputed_with"] = _versions()
+        path.write_text(json.dumps(out, indent=1, default=_json_default) + "\n")
+        print(f"[{out['tag']}] recomputed {path}", flush=True)
+
+
 def run_seed(args: argparse.Namespace, seed: int) -> dict[str, Any]:
     """Simulate, fit, judge and report one seed."""
     from hssm import RSSSM
 
-    if args.population == "identical":
-        population = RecoveryPopulation.identical(p_outlier=args.p_outlier)
-    else:
-        population = RecoveryPopulation(
-            stay_logit_sd=args.stay_logit_sd,
-            negative_shift_fraction=args.negative_shift_fraction,
-            p_outlier=args.p_outlier,
-        )
+    population = _population(args)
     data, truth = simulate_rsssm_population(
         seed, args.n_participants, args.n_trials, population
     )
@@ -227,21 +279,7 @@ def run_seed(args: argparse.Namespace, seed: int) -> dict[str, Any]:
     if args.save_posterior:
         idata.to_netcdf(str(args.out / f"{tag}.nc"))
 
-    group_vars, person_vars = _nodes(args.pooling)
-    global_p_truth = population.stay_logit_sd == 0
-    baseline = None
-    if args.baseline is not None:
-        base = json.loads(Path(str(args.baseline).format(seed=seed)).read_text())
-        baseline = {k: v["rmse"] for k, v in base["report"]["recovery"].items()}
-    report = gate_report(
-        idata,
-        truth,
-        group_vars=group_vars,
-        person_vars=person_vars,
-        coverage_blocks=["v", "a", "z", "t"] + (["p_stay"] if global_p_truth else []),
-        rmse_only_blocks=[] if global_p_truth else ["p_stay"],
-        baseline_rmse=baseline,
-    )
+    report = _judge(idata, truth, population, args.pooling, args.baseline, seed)
     out: dict[str, Any] = {
         "tag": tag,
         "seed": seed,
@@ -297,32 +335,62 @@ def _fmt(x: Any, nd: int = 3) -> str:
     return str(x)
 
 
+def _row(cells: list[str]) -> str:
+    return "| " + " | ".join(cells) + " |"
+
+
+def _cov(rec: dict, name: str, key: str = "n_covered") -> str:
+    if name not in rec:
+        return "–"
+    b = rec[name]
+    return f"{b[key]}/{b['n_values']} ({100 * b[key] / b['n_values']:.1f}%)"
+
+
+def _flips(rep: dict, name: str) -> tuple[str, str]:
+    """Flips of ``name`` between chains and against the truth, as text."""
+    sh = rep.get("shifts", {}).get(name)
+    if sh is None:
+        return "–", "–"
+    between = ", ".join(map(str, sh["flips_between_chains"])) or "none"
+    against = ", ".join(map(str, sh["against_truth"]["flipped"])) or "none"
+    return between, against
+
+
 def summarize(paths: list[Path]) -> str:
-    """Return the gate table and the recovery table of a set of reports."""
+    """Return the gate, flip and recovery tables of a set of reports.
+
+    Besides one row per seed, coverage is pooled over the seeds (counts
+    summed) and RMSE averaged over them.
+    """
     reps = [json.loads(p.read_text()) for p in sorted(paths)]
-    th = GATE_THRESHOLDS
+    blocks = ("v", "a", "z", "t", "p_stay")
     lines = [
-        "| seed | sampling (min) | divergences | group R-hat max | group ESS min, "
-        "bulk / tail | person ESS min | person R-hat max | person values > 1.02 "
-        "| people flipping a | coverage v | coverage a | coverage z | coverage t "
-        "| gates |",
-        "| --- " * 14 + "|",
+        _row(
+            [
+                "seed",
+                "sampling (min)",
+                "divergences",
+                "group R-hat max",
+                "group ESS min, bulk / tail",
+                "person ESS min, bulk / tail",
+                "person R-hat max",
+                "person values > 1.02",
+                "coverage v",
+                "coverage a",
+                "coverage z",
+                "coverage t",
+                "gates (current §11.3)",
+            ]
+        ),
+        "| --- " * 13 + "|",
     ]
     for r in reps:
         rep = r["report"]
         conv, rec, gates = rep["convergence"], rep["recovery"], rep["gates"]
         grp, per = conv["group"] or {}, conv["person"] or {}
         failed = [k for k, v in gates.items() if v["pass"] is False]
-
-        def cov(name: str, rec: dict = rec) -> str:
-            if name not in rec:
-                return "–"
-            b = rec[name]
-            return f"{b['n_covered']}/{b['n_values']} ({100 * b['coverage']:.1f}%)"
-
         lines.append(
-            "| "
-            + " | ".join(
+            _row(
                 [
                     str(r["seed"]),
                     _fmt(r["minutes_sample_with_compile"], 1),
@@ -330,49 +398,157 @@ def summarize(paths: list[Path]) -> str:
                     _fmt(grp.get("max_rhat")),
                     f"{_fmt(grp.get('min_ess_bulk'), 0)} / "
                     f"{_fmt(grp.get('min_ess_tail'), 0)}",
-                    _fmt(per.get("min_ess"), 0),
+                    f"{_fmt(per.get('min_ess_bulk'), 0)} / "
+                    f"{_fmt(per.get('min_ess_tail'), 0)}",
                     _fmt(per.get("max_rhat")),
-                    (f"{100 * per['frac_rhat_above_1.02']:.1f}%" if per else "–"),
-                    ", ".join(map(str, rep["label_flips_a"])) or "none",
-                    cov("v"),
-                    cov("a"),
-                    cov("z"),
-                    cov("t"),
+                    f"{100 * per['frac_rhat_above_1.02']:.1f}%" if per else "–",
+                    *(_cov(rec, b) for b in ("v", "a", "z", "t")),
                     "pass" if rep["pass"] else "fail: " + ", ".join(failed),
                 ]
             )
-            + " |"
         )
+    if len(reps) > 1:
+        pooled = []
+        for b in ("v", "a", "z", "t"):
+            got = [
+                r["report"]["recovery"][b] for r in reps if b in r["report"]["recovery"]
+            ]
+            n_cov = sum(g["n_covered"] for g in got)
+            n_val = sum(g["n_values"] for g in got)
+            pooled.append(
+                f"{n_cov}/{n_val} ({100 * n_cov / n_val:.1f}%)" if n_val else "–"
+            )
+        convs = [r["report"]["convergence"] for r in reps]
+        grps = [c["group"] for c in convs if c["group"]]
+        pers = [c["person"] for c in convs if c["person"]]
+        lines.append(
+            _row(
+                [
+                    "all (pooled)",
+                    _fmt(sum(r["minutes_sample_with_compile"] for r in reps), 1),
+                    str(sum(c["divergences"] for c in convs)),
+                    _fmt(max(g["max_rhat"] for g in grps)) if grps else "–",
+                    (
+                        f"{min(g['min_ess_bulk'] for g in grps):.0f} / "
+                        f"{min(g['min_ess_tail'] for g in grps):.0f}"
+                        if grps
+                        else "–"
+                    ),
+                    (
+                        f"{min(p['min_ess_bulk'] for p in pers):.0f} / "
+                        f"{min(p['min_ess_tail'] for p in pers):.0f}"
+                        if pers
+                        else "–"
+                    ),
+                    _fmt(max(p["max_rhat"] for p in pers)) if pers else "–",
+                    (
+                        f"{100 * max(p['frac_rhat_above_1.02'] for p in pers):.1f}%"
+                        if pers
+                        else "–"
+                    ),
+                    *pooled,
+                    "",
+                ]
+            )
+        )
+
     lines += [
         "",
-        "| seed | RMSE v | RMSE a | RMSE z | RMSE t | RMSE P(stay) | v gap RMSE, "
-        "small-gap people | regime MAP accuracy | elpd_loo (thinned) |",
+        _row(
+            [
+                "seed",
+                "a: flips between chains",
+                "a: flips against the truth",
+                "v: flips between chains",
+                "v: flips against the truth",
+                "FFBS MAP accuracy < 50%",
+                "FFBS MAP accuracy, mean (min)",
+            ]
+        ),
+        "| --- " * 7 + "|",
+    ]
+    for r in reps:
+        rep = r["report"]
+        reg = r.get("regime_recovery", {})
+        acc = reg.get("map_accuracy_per_person", [])
+        low = [str(n) for n, x in enumerate(acc) if x < 0.5]
+        lines.append(
+            _row(
+                [
+                    str(r["seed"]),
+                    *_flips(rep, "a"),
+                    *_flips(rep, "v"),
+                    ", ".join(low) or "none",
+                    f"{_fmt(reg.get('map_accuracy_mean'))} "
+                    f"({_fmt(reg.get('map_accuracy_min'))})",
+                ]
+            )
+        )
+
+    lines += [
+        "",
+        _row(
+            [
+                "seed",
+                "RMSE v",
+                "RMSE a",
+                "RMSE z",
+                "RMSE t",
+                "RMSE P(stay)",
+                "v gap RMSE, small-gap people",
+                "99% coverage v / a / z / t",
+                "elpd_loo (thinned)",
+            ]
+        ),
         "| --- " * 9 + "|",
     ]
     for r in reps:
         rec = r["report"]["recovery"]
         small = rec.get("v", {}).get("small_gap_people")
         ll = r.get("log_likelihood", {})
+        cov99 = " / ".join(
+            f"{rec[b]['n_covered_99']}/{rec[b]['n_values']}"
+            if b in rec and "n_covered_99" in rec[b]
+            else "–"
+            for b in ("v", "a", "z", "t")
+        )
         lines.append(
-            "| "
-            + " | ".join(
+            _row(
                 [
                     str(r["seed"]),
-                    *(
-                        _fmt(rec[b]["rmse"]) if b in rec else "–"
-                        for b in ("v", "a", "z", "t", "p_stay")
-                    ),
+                    *(_fmt(rec[b]["rmse"]) if b in rec else "–" for b in blocks),
                     _fmt(small["gap_rmse"]) if small else "–",
-                    _fmt(r.get("regime_recovery", {}).get("map_accuracy_mean")),
+                    cov99,
                     _fmt(ll.get("elpd_loo"), 1),
                 ]
             )
-            + " |"
         )
-    lines += [
-        "",
-        f"Thresholds: {json.dumps(th)}",
-    ]
+    if len(reps) > 1:
+        means = []
+        for b in blocks:
+            vals = [
+                r["report"]["recovery"][b]["rmse"]
+                for r in reps
+                if b in r["report"]["recovery"]
+            ]
+            means.append(_fmt(float(np.mean(vals))) if vals else "–")
+        smalls = [
+            r["report"]["recovery"]["v"]["small_gap_people"]["gap_rmse"]
+            for r in reps
+            if "small_gap_people" in r["report"]["recovery"].get("v", {})
+        ]
+        lines.append(
+            _row(
+                [
+                    "mean over seeds",
+                    *means,
+                    _fmt(float(np.mean(smalls))) if smalls else "–",
+                    "",
+                    "",
+                ]
+            )
+        )
+    lines += ["", f"Thresholds: {json.dumps(GATE_THRESHOLDS)}"]
     return "\n".join(lines)
 
 
@@ -414,8 +590,19 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="Print the gate table of these JSON reports and exit.",
     )
+    ap.add_argument(
+        "--recompute",
+        type=Path,
+        nargs="+",
+        default=None,
+        help="Recompute the gate reports of these JSON reports from their saved "
+        "posteriors (no refit) and exit.",
+    )
     args = ap.parse_args(argv)
 
+    if args.recompute:
+        recompute(args.recompute)
+        return
     if args.summarize:
         print(summarize(args.summarize))
         return
