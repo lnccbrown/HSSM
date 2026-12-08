@@ -88,6 +88,12 @@ def log_stationary_distribution(log_P: Any) -> Any:
     At ``K = 2``, ``pi = (P_10, P_01) / (P_01 + P_10)``, i.e. ``(1 - P_11,
     1 - P_00) / (2 - P_00 - P_11)``.
     """
+    # The same steps run on PyTensor tensors or NumPy arrays.
+    logsumexp: Any
+    logaddexp: Any
+    where: Any
+    stack: Any
+    zeros_like: Any
     symbolic = isinstance(log_P, Variable)
     if symbolic:
         log_P = pt.as_tensor_variable(log_P)
