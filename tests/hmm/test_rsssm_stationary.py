@@ -24,8 +24,9 @@ Covered here:
 - The default (``"uniform"``) still hands the forward pass 0.6.0's constant
   ``log(1 / K)``, so existing fits keep their numbers.
 - ``compute_log_likelihood``, ``infer_regimes`` and ``plot_regime_recovery``
-  use each draw's stationary ``pi0``, for a global and a per-participant P,
-  also when a regime is never left; a non-finite P raises.
+  use each draw's stationary ``pi0``, for a global P (also given as (1, K,
+  K)) and a per-participant P, also when a regime is never left; a
+  non-finite P raises.
 - The option's validation, the config path and ``repr``.
 """
 
@@ -882,6 +883,21 @@ def test_posthoc_rejects_a_non_finite_P():
     idata["posterior"]["P"] = xr.DataArray(P, dims=("chain", "draw", "i", "j"))
     with pytest.raises(ValueError, match=r"`P` at chain 0, draw 1 is not finite"):
         model.compute_log_likelihood(idata)
+
+
+def test_posthoc_takes_a_shared_P_as_1KK():
+    """A shared posterior P given as (chain, draw, 1, K, K) gives the results
+    of the same P as (chain, draw, K, K): pi0 comes from the P that
+    ``_log_P_for_draw`` checks, and broadcasts to every participant."""
+    model = _model(K=3, pooling="none")
+    idata = hand_built_posterior(model, n_chains=1, n_draws=3)
+    ll, regimes = _posthoc(model, idata, n_draws=3, seed=2)
+    P = idata["posterior"]["P"].values[:, :, None]
+    idata["posterior"]["P"] = xr.DataArray(P, dims=("chain", "draw", "q", "i", "j"))
+    ll_1KK, regimes_1KK = _posthoc(model, idata, n_draws=3, seed=2)
+    assert np.all(np.isfinite(ll))
+    np.testing.assert_array_equal(ll_1KK, ll)
+    np.testing.assert_array_equal(regimes_1KK, regimes)
 
 
 def test_plot_regime_recovery_with_stationary_pi0():
