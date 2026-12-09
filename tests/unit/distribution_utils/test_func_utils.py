@@ -8,11 +8,6 @@ from hssm.distribution_utils.jax import make_vmap_func
 from hssm.distribution_utils.func_utils import make_vjp_func
 
 
-@pytest.fixture
-def fixture_path():
-    return Path(__file__).parent.parent / "fixtures"
-
-
 def test_make_vmap_func(fixture_path):
     def fake_jax_callable(data, param1, param2):
         """A fake JAX callable that computes a simple operation."""

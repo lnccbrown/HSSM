@@ -18,11 +18,6 @@ DECIMAL = 4
 
 
 @pytest.fixture
-def fixture_path():
-    return Path(__file__).parent.parent / "fixtures"
-
-
-@pytest.fixture
 def onnx_session(fixture_path):
     model_path = str(fixture_path / "angle.onnx")
 

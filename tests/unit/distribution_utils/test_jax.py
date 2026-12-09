@@ -24,11 +24,6 @@ DECIMAL = 4
 hssm.set_floatX("float32")
 
 
-@pytest.fixture
-def fixture_path():
-    return Path(__file__).parent.parent / "fixtures"
-
-
 def test_make_jax_logp_ops(fixture_path):
     """Tests whether the logp Op returned from make_jax_logp_ops with different backends
     work the same way.
