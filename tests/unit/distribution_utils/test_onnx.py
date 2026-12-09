@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import numpy as np
 import onnx
 import onnxruntime
@@ -18,11 +16,6 @@ DECIMAL = 4
 
 
 @pytest.fixture
-def fixture_path():
-    return Path(__file__).parent.parent / "fixtures"
-
-
-@pytest.fixture
 def onnx_session(fixture_path):
     model_path = str(fixture_path / "angle.onnx")
 
@@ -32,7 +25,6 @@ def onnx_session(fixture_path):
 
 
 @pytest.mark.flaky(reruns=2, reruns_delay=1)
-@pytest.mark.slow
 def test_interpret_onnx(onnx_session, fixture_path):
     """Tests whether both versions of interpret_onnx return similar values as does the
     ONNX runtime.

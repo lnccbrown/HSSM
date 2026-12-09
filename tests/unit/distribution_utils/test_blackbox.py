@@ -1,7 +1,5 @@
 """Regression tests for arbitrary Python likelihood callbacks."""
 
-from pathlib import Path
-
 import numpy as np
 import onnxruntime
 import pymc as pm
@@ -10,9 +8,9 @@ import pytensor.tensor as pt
 from hssm.distribution_utils.blackbox import make_blackbox_op
 
 
-def test_cvm_executes_blackbox_callback_with_native_session():
+def test_cvm_executes_blackbox_callback_with_native_session(fixture_path):
     """CVM executes a callback whose ONNX Runtime session is not picklable."""
-    model_path = Path(__file__).parents[1] / "fixtures" / "ddm.onnx"
+    model_path = fixture_path / "ddm.onnx"
     session = onnxruntime.InferenceSession(
         str(model_path), providers=["CPUExecutionProvider"]
     )
