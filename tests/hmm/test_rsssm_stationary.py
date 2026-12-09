@@ -13,8 +13,8 @@ Covered here:
   (rational arithmetic) at stays near 1, on NumPy and in a graph; logs of
   entries below the smallest float; NaN when regime 0 cannot be reached; the
   gradient against finite differences on PyTensor's Python VM and JAX, in
-  float64 and float32, and at logit gaps up to 800 on the Python VM, Numba
-  and JAX.
+  float64 and float32, and at logit gaps up to 800 on the Python VM and JAX
+  (and Numba, in the slow suite).
 - The model: ``pi0`` is a deterministic of P and equals the exact stationary
   distribution, also at stays near 1; the ``hmm_loglik`` Potential equals that
   of a model with the same ``pi0`` fixed; the gradient matches finite
@@ -307,14 +307,17 @@ def test_gradient_matches_finite_differences(K, mode, floatx):
 
 
 @pytest.mark.parametrize("floatx", ["float64", "float32"])
-@pytest.mark.parametrize("mode", ["vm", "numba", "jax"])
+@pytest.mark.parametrize(
+    "mode", ["vm", pytest.param("numba", marks=pytest.mark.slow), "jax"]
+)
 def test_gradient_finite_however_rare_the_switches(mode, floatx):
     """At logit gaps up to 800 (switch probabilities down to e^-800, far below
     the smallest float), the gradient is finite and matches finite differences.
 
     The rows have different gaps, so regime 2's switches are the rarest: there
     a linear-domain elimination lost its gradient, which divided by the square
-    of the rate of leaving.
+    of the rate of leaving.  Numba runs the same arithmetic as the Python VM
+    and costs 10 to 25 s to compile on a cold cache, so its case is slow.
     """
     K = 3
     rng = np.random.default_rng(3)
