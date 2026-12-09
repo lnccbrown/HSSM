@@ -12,7 +12,8 @@ reconstructs them *after* sampling:
   the sampler graph contributing only the scalar marginal (§3.4).
 
 Both consume the *same* emission and the *same* forward recursion as sampling
-time.  ``build_log_emission`` is recompiled to a NumPy callable via
+time, here in float64 with ``P`` and ``pi0`` floored at 1e-300 (see
+``_log_pi0_for_draw``).  ``build_log_emission`` is recompiled to a NumPy callable via
 ``pytensor.function``, which works uniformly across the analytical, LAN-pytensor,
 and LAN-jax backends (each is an ordinary pytensor graph node).  The forward
 pass is :func:`~hssm.hmm.likelihoods.forward.forward_filter`, the sampler's scan
@@ -28,9 +29,12 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Literal
 
+import jax
 import numpy as np
 import pytensor
 import pytensor.tensor as pt
+from pytensor.compile.mode import get_default_mode, get_mode
+from pytensor.link.jax.linker import JAXLinker
 from scipy.special import softmax
 
 from .likelihoods.builder import build_log_emission
@@ -53,8 +57,9 @@ if TYPE_CHECKING:
 _logger = logging.getLogger("hssm")
 
 # Posterior draws are filtered in chunks whose emission array, ``(draws, N, T,
-# K)`` float64, holds at most this many values (32 MB), which bounds the
-# memory the batched filter and its outputs take.
+# K)`` float64, holds at most this many values (32 MB).  The filter's working
+# memory is proportional to the chunk: a few times the emission array (its
+# masked copy, the scan's outputs and their stacking), plus the outputs kept.
 _CHUNK_VALUES = 1 << 22
 
 
@@ -177,17 +182,20 @@ def _log_pi0_for_draw(model: RSSSM, posterior, chain: int, draw: int) -> np.ndar
 
 
 def _log_P_for_draw(model: RSSSM, posterior, chain: int, draw: int) -> np.ndarray:
-    """Log transition matrix for one draw: ``(K, K)`` shared or ``(N, K, K)``.
+    """Log transition matrix for one draw.
 
-    The 1e-300 floor keeps an exact-zero transition finite, as for ``pi0``.
+    ``(K, K)`` or ``(1, K, K)`` when shared by all participants, ``(N, K, K)``
+    when per participant; the caller broadcasts a shared one.  The 1e-300 floor
+    keeps an exact-zero transition finite, as for ``pi0``.
     """
     K, N = model.K, model.n_participants
     P = np.asarray(posterior["P"].values[chain, draw], dtype=float)
-    if P.shape not in ((K, K), (N, K, K)):
+    if P.shape not in ((K, K), (1, K, K), (N, K, K)):
         raise ValueError(
-            f"The posterior's `P` must be (chain, draw, {K}, {K}) or "
-            f"(chain, draw, {N}, {K}, {K}) for K = {K} regimes and N = {N} "
-            f"participants; got (chain, draw, {', '.join(map(str, P.shape))})."
+            f"The posterior's `P` must be (chain, draw, {K}, {K}), "
+            f"(chain, draw, 1, {K}, {K}) or (chain, draw, {N}, {K}, {K}) for "
+            f"K = {K} regimes and N = {N} participants; got "
+            f"(chain, draw, {', '.join(map(str, P.shape))})."
         )
     return np.log(P + 1e-300)
 
@@ -207,6 +215,11 @@ def _compile_filter_fn(K: int, T: int, with_alpha: bool):
     ``with_alpha`` also the ``(B, T, K)`` normalised log-forward variables.
     ``B`` may change from call to call; ``T`` is fixed, which also lets the
     function compile under PyTensor's JAX mode.
+
+    The filter runs in float64 whatever the configured mode.  Under PyTensor's
+    JAX mode with JAX's x64 off (as ``hssm.set_floatX("float32")`` sets), a
+    JAX-compiled float64 graph silently computes in float32, so there the
+    function is compiled with Numba instead.
     """
     log_em = pt.tensor("log_em", shape=(None, T, K), dtype="float64")
     log_P = pt.tensor("log_P", shape=(None, K, K), dtype="float64")
@@ -214,7 +227,10 @@ def _compile_filter_fn(K: int, T: int, with_alpha: bool):
     mask = pt.tensor("mask", shape=(None, T), dtype="float64")
     log_c, log_alpha = forward_filter(log_em, log_P, log_pi0, mask)
     outputs = [log_c, log_alpha] if with_alpha else [log_c]
-    return pytensor.function([log_em, log_P, log_pi0, mask], outputs)
+    mode = get_default_mode()
+    if isinstance(mode.linker, JAXLinker) and not jax.config.jax_enable_x64:
+        mode = get_mode("NUMBA")
+    return pytensor.function([log_em, log_P, log_pi0, mask], outputs, mode=mode)
 
 
 def _chunks(
@@ -322,6 +338,30 @@ def _select_draws(
     return [divmod(int(i), n_post) for i in flat]
 
 
+def _check_finite_terms(
+    log_c: np.ndarray, real: np.ndarray, draw_pairs: list[tuple[int, int]]
+) -> None:
+    """Raise if a draw's filter breaks down at a real trial.
+
+    ``log_c`` is the filter's ``(D, N, T)`` step log-normalisers for the draws
+    ``draw_pairs`` and ``real`` the ``(N, T)`` real-trial mask.  A non-finite
+    term (a NaN or infinite parameter value, a ``P`` with a negative or NaN
+    entry, an emission of -inf in every regime) leaves no regime probabilities
+    to sample from at that trial and every later one; 0.6.0's sampler raised
+    there too.
+    """
+    bad = ~np.isfinite(log_c) & real[None]
+    if bad.any():
+        i, n, t = np.argwhere(bad)[0]
+        chain, draw = draw_pairs[i]
+        raise ValueError(
+            f"Cannot draw regimes for posterior draw (chain {chain}, draw "
+            f"{draw}): participant {n}'s likelihood is not finite at trial {t} "
+            f"({log_c[i, n, t]}).  Check that draw's parameter values (a NaN or "
+            "infinite value, or a `P` whose rows are not probabilities)."
+        )
+
+
 def _uniforms_for_draws(
     rng: np.random.Generator, n_draws: int, lengths: np.ndarray, n_trials: int
 ) -> np.ndarray:
@@ -329,7 +369,10 @@ def _uniforms_for_draws(
 
     The stream is consumed draw by draw, participant by participant, and from
     each participant's last real trial backwards: the order in which 0.6.0's
-    loop drew them, so a seed gives the regimes it gave.  Padded trials get 0.
+    loop drew them, so a seed almost surely gives the regimes it gave.  (The
+    two filters' regime probabilities agree to rounding, about 1e-14, so a
+    draw differs only if its uniform falls between them.)  Padded trials get
+    0.
     """
     offsets = np.concatenate([[0], np.cumsum(lengths)[:-1]])
     trials = np.arange(n_trials)
@@ -356,6 +399,7 @@ def infer_regimes(
     posterior = idata["posterior"].dataset
     K, N, T = model.K, model.n_participants, model.n_trials
     lengths = _participant_lengths(model)
+    real = model._mask > 0.5  # (N, T)
     rng = np.random.default_rng(seed)
 
     emission_fn, param_order = _compile_emission_fn(model)
@@ -367,9 +411,10 @@ def infer_regimes(
     start = 0
     for chunk in _chunks(draw_pairs, model):
         D = len(chunk)
-        (_, log_alpha), log_P = _filter_draws(
+        (log_c, log_alpha), log_P = _filter_draws(
             model, posterior, chunk, emission_fn, param_order, filter_fn
         )
+        _check_finite_terms(log_c, real, chunk)
         uniforms = _uniforms_for_draws(rng, D, lengths, T)
         s = _backward_sample(
             log_alpha.reshape(D * N, T, K),
@@ -411,7 +456,9 @@ def compute_log_likelihood(model: RSSSM, idata: DataTree) -> DataTree:
     theta)``, the same quantity as ``logZ_t - logZ_{t-1}`` for the running
     log-evidence ``logZ_t``.  By construction the per-participant sum equals
     that participant's marginal, and the grand total equals the scalar marginal
-    the sampler used, so ``arviz.loo`` can consume the result.
+    the sampler used, up to rounding (the terms are computed in float64, so in
+    a float32 model they differ from the sampler's value in its last digits),
+    so ``arviz.loo`` can consume the result.
 
     The ``log_likelihood`` group is laid out over the **real** trials only as a
     single ``__obs__`` axis (participant-major, matching the input row order),

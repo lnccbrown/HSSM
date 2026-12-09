@@ -52,11 +52,14 @@ def _random_hmm(rng, K, T):
 
 
 def test_ffbs_converges_to_exact_smoothing():
-    """FFBS sample frequencies match the exact forward-backward marginals.
+    """FFBS sample frequencies match the exact forward-backward smoothing.
 
-    The backward sampler draws joint sequences; the per-trial marginal
-    frequency must converge to the smoothing posterior ``p(s_t=k | y, theta)``
-    computed exactly via forward-backward.
+    The backward sampler draws joint sequences, so both the per-trial marginal
+    frequencies and the frequencies of consecutive pairs must converge to the
+    smoothing posteriors ``p(s_t=k | y, theta)`` and ``p(s_t=j, s_{t+1}=k | y,
+    theta)``, computed exactly via forward-backward.  The pairs catch a sampler
+    with the right marginals but the wrong conditional, such as one drawing
+    each trial independently.
     """
     rng = np.random.default_rng(0)
     K, T = 3, 6
@@ -80,6 +83,20 @@ def test_ffbs_converges_to_exact_smoothing():
     freq = (seqs[:, :, None] == np.arange(K)).mean(axis=0)
 
     assert np.max(np.abs(freq - gamma)) < 0.02
+
+    # Exact pairwise smoothing: xi[t, j, k] ∝ alpha_t(j) P[j, k] lik_{t+1}(k)
+    # beta_{t+1}(k).
+    log_xi = (
+        log_alpha[:-1, :, None] + log_P[None] + (log_lik[1:] + log_beta[1:])[:, None, :]
+    )
+    xi = np.exp(log_xi - logsumexp(log_xi, axis=(1, 2), keepdims=True))
+    pair_freq = np.zeros((T - 1, K, K))
+    for t in range(T - 1):
+        np.add.at(pair_freq[t], (seqs[:, t], seqs[:, t + 1]), 1.0 / n_samples)
+    assert np.max(np.abs(pair_freq - xi)) < 0.03
+    # The check discriminates: here the pairs are far from independent.
+    independent = gamma[:-1, :, None] * gamma[1:, None, :]
+    assert np.max(np.abs(xi - independent)) > 0.06
 
 
 def _brute_force_smoothing(log_lik, log_P, log_pi0):

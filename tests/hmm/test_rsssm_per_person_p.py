@@ -11,7 +11,7 @@ Parity is checked against HSSM 0.6.0's code, vendored in ``reference_v060``:
 - distinct per-participant matrices give what one 0.6.0 run per participant
   gives;
 - the batched per-trial log-likelihood and FFBS give 0.6.0's NumPy results
-  (the same regimes for a seed).
+  (the same regimes for a seed), on the Python VM and, in one case, compiled.
 """
 
 from __future__ import annotations
@@ -113,6 +113,60 @@ def test_forward_rejects_wrong_shapes(log_P_shape, log_pi0_shape, match):
         )
 
 
+def test_participant_axis_of_unknown_length_must_have_N_rows():
+    """A per-participant input whose length is unknown at build is checked at run.
+
+    Against a one-participant emission, three rows of ``pi0`` (or ``P``) would
+    otherwise broadcast into three runs and return their sum.  One row is the
+    single participant's own, so a ``(None, K, K)`` P at N = 1 gives the value
+    and gradient of the same matrix passed as ``(K, K)``.
+    """
+    rng = np.random.default_rng(9)
+    T = 6
+    log_em = pt.as_tensor_variable(rng.normal(size=(1, T, K)))  # static (1, T, K)
+    log_P = np.log(_random_stochastic(rng, (K, K)))
+    log_pi0 = np.log(_random_stochastic(rng, (K,)))
+
+    some_pi0 = pt.tensor("log_pi0", shape=(None, K))
+    some_P = pt.tensor("log_P", shape=(None, K, K))
+    by_pi0 = pytensor.function(
+        [some_pi0], forward_log_marginal(log_em, log_P, some_pi0)
+    )
+    marginal = forward_log_marginal(log_em, some_P, log_pi0)
+    by_P = pytensor.function([some_P], [marginal, pytensor.grad(marginal, some_P)])
+    shared_P = pt.matrix("shared_P")
+    shared = forward_log_marginal(log_em, shared_P, log_pi0)
+    want_value, want_grad = pytensor.function(
+        [shared_P], [shared, pytensor.grad(shared, shared_P)]
+    )(log_P)
+
+    np.testing.assert_allclose(by_pi0(log_pi0[None]), want_value, rtol=1e-12)
+    value, grad = by_P(log_P[None])
+    assert np.isfinite(value) and np.all(np.isfinite(grad))
+    np.testing.assert_allclose(value, want_value, rtol=1e-12)
+    np.testing.assert_allclose(grad, want_grad[None], rtol=1e-12)
+    # The error type depends on the backend (SpecifyShape's assertion here).
+    with pytest.raises((AssertionError, ValueError)):
+        by_pi0(np.tile(log_pi0, (3, 1)))
+    with pytest.raises((AssertionError, ValueError)):
+        by_P(np.tile(log_P, (3, 1, 1)))
+
+
+def test_forward_accepts_a_numpy_emission():
+    """A NumPy emission works as a tensor one does, as it did in 0.6.0."""
+    rng = np.random.default_rng(10)
+    N, T = 3, 8
+    em = rng.normal(size=(N, T, K))
+    log_P = np.log(_random_stochastic(rng, (K, K)))
+    log_pi0 = np.log(_random_stochastic(rng, (K,)))
+    mask = _ragged_mask(N, T)
+    want = forward_log_marginal(pt.as_tensor_variable(em), log_P, log_pi0, mask)
+    got = forward_log_marginal(em, log_P, log_pi0, mask)
+    np.testing.assert_array_equal(got.eval(), want.eval())
+    log_c, _ = forward_filter(em, log_P, log_pi0, mask)
+    assert log_c.eval().shape == (N, T)
+
+
 # ---------------------------------------------------------------------------
 # A global P is bit-identical to 0.6.0 (compiled), value and gradient
 # ---------------------------------------------------------------------------
@@ -122,14 +176,17 @@ def _value_and_grads(marginal, wrt):
     return [marginal, *pytensor.grad(marginal, wrt)]
 
 
-@_PRECISIONS
-def test_global_P_as_1KK_is_bit_identical_to_v060(float_x):
+def test_global_P_as_1KK_is_bit_identical_to_v060():
     """The forward pass with P as (1, K, K) is 0.6.0's, value and gradient.
 
-    Both are compiled in PyTensor's own mode, the one the PyMC sampler uses.
+    Both are compiled in PyTensor's default mode, the one PyMC's own NUTS runs.
     The gradient is taken with respect to the emission, P and pi0 (through
-    their logs, as the model does).
+    their logs, as the model does).  Checked in float32, where a reordered
+    gradient sum shows in the last bit; each compiled case costs about a
+    minute, and the model-level test below covers the model's (K, K) P in both
+    precisions.
     """
+    float_x = "float32"
     rng = np.random.default_rng(1)
     N, T = 3, 40
     log_em = pt.tensor("log_em", shape=(N, T, K), dtype=float_x)
@@ -246,7 +303,10 @@ def test_per_person_P_matches_per_person_runs():
     """With (N, K, K) P and (N, K) pi0, each participant gets their own run.
 
     The joint marginal is the sum of one 0.6.0 run per participant on their own
-    P and pi0, and so is its gradient, participant by participant.
+    P and pi0, and so is its gradient, participant by participant.  The joint
+    function is compiled in PyTensor's default mode, as a sampler would run it;
+    the per-participant references run on the Python VM, which is cheaper and
+    finite for the forward pass alone.  Both sides are checked finite first.
     """
     rng = np.random.default_rng(3)
     N, T = 3, 25
@@ -260,9 +320,11 @@ def test_per_person_P_matches_per_person_runs():
     pi0 = pt.tensor("pi0", shape=(N, K), dtype="float64")
     m = pt.tensor("mask", shape=(N, T), dtype="float64")
     joint = forward_log_marginal(log_em, pt.log(P), pt.log(pi0), m)
-    value, g_em, g_P, g_pi0 = pytensor.function(
-        [log_em, P, pi0, m], _value_and_grads(joint, [log_em, P, pi0])
-    )(em, Ps, pi0s, mask)
+    with compiled_mode():
+        joint_fn = pytensor.function(
+            [log_em, P, pi0, m], _value_and_grads(joint, [log_em, P, pi0])
+        )
+    value, g_em, g_P, g_pi0 = joint_fn(em, Ps, pi0s, mask)
 
     log_em1 = pt.tensor("log_em1", shape=(1, T, K), dtype="float64")
     P1 = pt.tensor("P1", shape=(K, K), dtype="float64")
@@ -274,7 +336,8 @@ def test_per_person_P_matches_per_person_runs():
     )
     runs = [single_fn(em[n : n + 1], Ps[n], pi0s[n], mask[n : n + 1]) for n in range(N)]
 
-    for got in (value, g_em, g_P, g_pi0):
+    # assert_allclose treats NaN == NaN; require finite numbers first.
+    for got in (value, g_em, g_P, g_pi0, *(x for r in runs for x in r)):
         assert np.all(np.isfinite(got))
     np.testing.assert_allclose(value, sum(r[0] for r in runs), rtol=1e-12)
     np.testing.assert_allclose(g_em, np.concatenate([r[1] for r in runs]), rtol=1e-12)
@@ -396,6 +459,28 @@ def test_infer_regimes_draws_v060_regimes_for_a_seed(make_model, per_person_P):
     np.testing.assert_array_equal(got["regimes"].values, want)
 
 
+def test_compiled_posthoc_matches_v060():
+    """The compiled post-hoc path, the one users run, gives 0.6.0's results.
+
+    The other post-hoc parity tests run on the Python VM.  Here the emission
+    and the filter are compiled in PyTensor's default mode (Numba), as
+    ``compute_log_likelihood`` and ``infer_regimes`` compile them outside the
+    tests.  One case, an unbalanced panel with a per-participant P, since each
+    compiled graph costs seconds.
+    """
+    model = _ragged_no_pooling_model()
+    idata = _posterior(model, per_person_P=True)
+    with compiled_mode():
+        model.compute_log_likelihood(idata)
+        regimes = model.infer_regimes(idata, n_draws=8, seed=11)["posterior_regimes"]
+        want_ll = v060.log_likelihood_np(model, idata)
+        want_regimes = v060.regimes_np(model, idata, n_draws=8, seed=11)
+    got_ll = idata["log_likelihood"]["obs"].values
+    assert np.all(np.isfinite(got_ll))
+    np.testing.assert_allclose(got_ll, want_ll, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(regimes["regimes"].values, want_regimes)
+
+
 def test_chunking_draws_changes_nothing(monkeypatch):
     """Filtering one draw at a time gives the all-at-once results exactly."""
     model = _ragged_no_pooling_model()
@@ -455,6 +540,32 @@ def test_posthoc_runs_under_pytensor_jax_mode():
     assert (regimes["posterior_regimes"]["regimes"].values >= -1).all()
 
 
+def test_filter_stays_float64_under_jax_mode_without_x64():
+    """Under PyTensor's JAX mode with JAX's x64 off, the filter is float64.
+
+    ``hssm.set_floatX("float32")`` turns x64 off, and a JAX-compiled float64
+    graph then computes in float32, while 0.6.0's NumPy filter was float64 in
+    every mode.  So there the filter is compiled with Numba.
+    """
+    rng = np.random.default_rng(12)
+    B, T = 4, 30
+    mask = np.ones((B, T))
+    mask[1, 20:] = 0.0
+    args = (
+        rng.uniform(-18.0, -1.0, size=(B, T, K)),
+        np.log(_random_stochastic(rng, (B, K, K))),
+        np.log(_random_stochastic(rng, (B, K))),
+        mask,
+    )
+    want = ffbs._compile_filter_fn(K, T, with_alpha=True)(*args)
+    jax.config.update("jax_enable_x64", False)  # `_float64` restores it
+    with pytensor.config.change_flags(mode="JAX"):
+        got = ffbs._compile_filter_fn(K, T, with_alpha=True)(*args)
+    for g, w in zip(got, want):
+        assert g.dtype == np.float64
+        np.testing.assert_allclose(g, w, rtol=1e-12, atol=1e-12)
+
+
 def test_per_person_P_changes_only_that_participant():
     """Changing one participant's P moves only their per-trial terms."""
     model = _ragged_no_pooling_model()
@@ -485,11 +596,33 @@ def test_posthoc_rejects_P_with_the_wrong_participant_count(n_rows):
         idata["posterior"]["P"].values[:, :, None], (2, 6, n_rows, K, K)
     )
     idata["posterior"]["P"] = xr.DataArray(P, dims=("chain", "draw", "q", "i", "j"))
-    match = r"must be \(chain, draw, 2, 2\) or \(chain, draw, 3, 2, 2\)"
+    match = (
+        r"must be \(chain, draw, 2, 2\), \(chain, draw, 1, 2, 2\) or "
+        r"\(chain, draw, 3, 2, 2\)"
+    )
     with pytest.raises(ValueError, match=match):
         model.infer_regimes(idata, n_draws=2, seed=0)
     with pytest.raises(ValueError, match=match):
         model.compute_log_likelihood(idata)
+
+
+def test_posthoc_takes_a_shared_P_as_1KK():
+    """A posterior P of shape (chain, draw, 1, K, K) is shared by everybody."""
+    model = _ragged_no_pooling_model()
+    idata = _posterior(model)
+    model.compute_log_likelihood(idata)
+    want_ll = idata["log_likelihood"]["obs"].values.copy()
+    want = model.infer_regimes(idata, n_draws=6, seed=1)["posterior_regimes"]
+
+    P = idata["posterior"]["P"].values[:, :, None]
+    idata["posterior"]["P"] = xr.DataArray(P, dims=("chain", "draw", "q", "i", "j"))
+    model.compute_log_likelihood(idata)
+    got = model.infer_regimes(idata, n_draws=6, seed=1)["posterior_regimes"]
+    np.testing.assert_array_equal(idata["log_likelihood"]["obs"].values, want_ll)
+    np.testing.assert_array_equal(got["regimes"].values, want["regimes"].values)
+    np.testing.assert_allclose(
+        want_ll, v060.log_likelihood_np(model, idata), rtol=1e-12, atol=1e-12
+    )
 
 
 def test_padded_trials_stay_unassigned_with_per_person_P():
@@ -503,6 +636,23 @@ def test_padded_trials_stay_unassigned_with_per_person_P():
         assert np.all(r[:, n, Tn:] == -1)
     freq = regimes["regime_sample_frequency"].values
     assert np.isnan(freq[1, lengths[1] :]).all()
+
+
+def test_infer_regimes_rejects_a_draw_with_a_nan():
+    """A draw whose likelihood is not finite raises, naming it, as 0.6.0 did.
+
+    0.6.0's ``Generator.choice`` refused NaN probabilities.  The batched
+    sampler would instead draw regime 0 wherever they are NaN, so the filter's
+    terms are checked first.
+    """
+    model = _ragged_no_pooling_model()
+    idata = _posterior(model)
+    P = idata["posterior"]["P"].values.copy()
+    P[1, 2, 0, 1] = np.nan
+    idata["posterior"]["P"] = xr.DataArray(P, dims=idata["posterior"]["P"].dims)
+    match = r"\(chain 1, draw 2\): participant 0's likelihood is not finite at trial 1 "
+    with pytest.raises(ValueError, match=match):
+        model.infer_regimes(idata, n_draws=12, seed=0)
 
 
 def test_builder_passes_per_person_P_through():

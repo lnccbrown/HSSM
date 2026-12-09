@@ -42,15 +42,29 @@ import pytensor
 import pytensor.tensor as pt
 
 
-def _check_leading_axis(name: str, value: pt.TensorVariable, n_rows) -> None:
-    """Reject a participant axis whose static length is neither 1 nor ``N``."""
+def _match_leading_axis(
+    name: str, value: pt.TensorVariable, n_rows: int | None
+) -> pt.TensorVariable:
+    """Check a participant axis against the emission's ``N`` participants.
+
+    A length known when the graph is built must be 1 (shared) or ``N``.  An
+    unknown length is pinned to ``N`` when ``N`` is known, so a wrong row count
+    raises when the function runs instead of broadcasting: against a
+    one-participant emission, ``N`` rows would otherwise silently give ``N``
+    runs.  Inputs whose length is known are returned unchanged.
+    """
     rows = value.type.shape[0]
-    if rows is not None and rows != 1 and n_rows is not None and rows != n_rows:
+    if n_rows is None:
+        return value
+    if rows is None:
+        return pt.specify_shape(value, (n_rows,) + (None,) * (value.ndim - 1))
+    if rows not in (1, n_rows):
         raise ValueError(
             f"`{name}` has {rows} rows on its participant axis, but the emission "
             f"has {n_rows} participants; pass one row per participant, or one "
             "row for all."
         )
+    return value
 
 
 def _scan_log_P(log_P, n_rows: int | None) -> pt.TensorVariable:
@@ -66,7 +80,7 @@ def _scan_log_P(log_P, n_rows: int | None) -> pt.TensorVariable:
     if log_P.ndim == 2:
         return log_P
     if log_P.ndim == 3:
-        _check_leading_axis("log_P", log_P, n_rows)
+        log_P = _match_leading_axis("log_P", log_P, n_rows)
         return log_P[0] if log_P.type.shape[0] == 1 else log_P
     raise ValueError(
         "`log_P` must have shape (K, K), (1, K, K) or (N, K, K); got "
@@ -80,8 +94,7 @@ def _as_batched_log_pi0(log_pi0, n_rows: int | None) -> pt.TensorVariable:
     if log_pi0.ndim == 1:
         return log_pi0[None, :]
     if log_pi0.ndim == 2:
-        _check_leading_axis("log_pi0", log_pi0, n_rows)
-        return log_pi0
+        return _match_leading_axis("log_pi0", log_pi0, n_rows)
     raise ValueError(
         f"`log_pi0` must have shape (K,) or (N, K); got {log_pi0.ndim} dimensions."
     )
@@ -100,6 +113,7 @@ def _scaled_forward(
     ``(N, K)``, then the same for trials ``1..T-1``, stacked trial-first as
     ``(T-1, N)`` and ``(T-1, N, K)``.
     """
+    log_emission_lik = pt.as_tensor_variable(log_emission_lik)
     n_rows = log_emission_lik.type.shape[0]
     log_P = _scan_log_P(log_P, n_rows)  # (K, K) shared, or (N, K, K)
     log_pi0 = _as_batched_log_pi0(log_pi0, n_rows)  # (1 or N, K)
@@ -165,10 +179,14 @@ def forward_log_marginal(
         Log transition matrix, ``log_P[..., j, k] = log P(k | j)``: ``(K, K)``
         or ``(1, K, K)`` for one matrix shared by all participants, or
         ``(N, K, K)`` for one per participant.  A leading axis of length 1
-        must be known when the graph is built (as ``log_P[None]`` gives).
+        must be known when the graph is built (as ``log_P[None]`` gives); one
+        whose length is unknown then must have ``N`` rows, which is checked
+        when the function runs.
     log_pi0
-        Log initial-state distribution: ``(K,)`` shared by all participants,
-        or ``(N, K)`` per participant.
+        Log initial-state distribution: ``(K,)`` or ``(1, K)`` shared by all
+        participants, or ``(N, K)`` per participant.  As for ``log_P``, a
+        leading axis of length 1 must be known when the graph is built, and
+        one whose length is unknown must have ``N`` rows.
     mask
         Optional ``(N, T)`` mask, 1.0 for real trials and 0.0 for padded
         (unbalanced panels).  When ``None`` every trial is treated as real.
@@ -206,8 +224,10 @@ def forward_filter(
         A participant's terms over their real trials sum to their marginal;
         at a padded trial the term is 0 up to rounding.
     log_alpha
-        ``(N, T, K)`` normalised log-forward variables,
-        ``log p(s_{n,t} = k | y_{n,1..t})``.
+        ``(N, T, K)`` normalised log-forward variables: at a real trial the
+        filtered ``log p(s_{n,t} = k | y_{n,1..t})``; at a padded trial
+        ``t >= T_n`` the forecast ``log p(s_{n,t} = k | y_{n,1..T_n})`` from
+        the participant's last real trial.
     """
     log_c_0, log_alpha_0, log_c_seq, log_alpha_seq = _scaled_forward(
         log_emission_lik, log_P, log_pi0, mask

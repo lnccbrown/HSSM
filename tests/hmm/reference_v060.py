@@ -12,8 +12,15 @@ draw loops are adapted:
 - :func:`log_likelihood_np` and :func:`regimes_np`, the draw loops of
   ``compute_log_likelihood`` and ``infer_regimes`` there.  They take the global
   ``P`` of the posterior, as 0.6.0 did, or a per-participant ``P`` of shape
-  ``(..., N, K, K)``, which runs each participant's own matrix through the same
-  loop.
+  ``(..., N, K, K)`` (or ``(..., 1, K, K)``), which runs each participant's own
+  matrix through the same loop.
+
+Only the forward pass, the NumPy filter and sampler, and the draw loops are
+frozen.  The loops read the emission and each draw's parameters and ``pi0``
+through today's ``ffbs._compile_emission_fn``, ``ffbs._draw_param_value`` and
+``ffbs._log_pi0_for_draw``, so both sides of a parity test share them: the
+tests compare the filter and the sampler, not the emission, and a test that
+patches ``ffbs._log_pi0_for_draw`` reaches the reference too.
 
 Do not edit the arithmetic here: these define what "today's numbers" are.
 """
@@ -113,7 +120,7 @@ def _log_P_np(posterior, c: int, d: int, n: int) -> np.ndarray:
     """0.6.0's ``log(P + 1e-300)``; participant ``n``'s matrix when P is per person."""
     P = np.asarray(posterior["P"].values[c, d], dtype=float)
     if P.ndim == 3:
-        P = P[n]
+        P = P[0] if P.shape[0] == 1 else P[n]
     return np.log(P + 1e-300)
 
 
