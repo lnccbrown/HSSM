@@ -82,7 +82,7 @@ def isolated_registries(monkeypatch: pytest.MonkeyPatch) -> None:
 def rldm_data() -> pd.DataFrame:
     """Load the RLDM fixture dataset (balanced panel)."""
     raw = np.load(
-        Path(__file__).parent.parent / "fixtures" / "rldm_data.npy", allow_pickle=True
+        Path(__file__).parents[2] / "fixtures" / "rldm_data.npy", allow_pickle=True
     ).item()
     return pd.DataFrame(raw["data"])
 
