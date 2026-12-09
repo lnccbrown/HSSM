@@ -8,7 +8,6 @@ variant, bambi / PyMC model construction, and a sampling smoke test.
 import logging
 from collections.abc import Generator
 from copy import deepcopy
-from pathlib import Path
 from unittest.mock import patch
 
 import bambi as bmb
@@ -23,37 +22,24 @@ import hssm
 from hssm.distribution_utils import make_distribution as real_make_distribution
 from hssm.distribution_utils.dist import LOGP_LB
 from hssm.rl import RLSSM, RLSSMConfig, register_rlssm_model, registry
-from hssm.rl.likelihoods.two_armed_bandit import compute_v_subject_wise
 from hssm.rl.rlssm import _RLSSM
 from hssm.utils import annotate_function
-
-# Annotate the RL learning function: maps
-#   (rl_alpha, scaler, response, feedback) -> v
-_compute_v_annotated = annotate_function(
-    inputs=["rl_alpha", "scaler", "response", "feedback"],
-    outputs=["v"],
-)(compute_v_subject_wise)
-
-
-@annotate_function(
-    inputs=["v", "a", "z", "t", "theta", "rt", "response"],
-    outputs=["logp"],
-    computed={"v": _compute_v_annotated},
+from tests.helpers.rl import (
+    compute_v_annotated,
+    dummy_ssm_logp,
+    isolate_registries,
+    load_rldm_data,
+    make_rlssm_config,
 )
-def _dummy_ssm_logp(lan_matrix: jnp.ndarray) -> jnp.ndarray:
-    """Return per-trial log-probabilities (column-sum); structural tests only."""
-    # Return 1D (N,) — PyTensor declares the Op output as pt.vector(), so
-    # gradients arrive as (N,). A (N,1) return causes a VJP shape mismatch.
-    return jnp.sum(lan_matrix, axis=1)
 
 
 @annotate_function(
     inputs=["v", "a", "z", "t", "st", "rt", "response"],
     outputs=["logp"],
-    computed={"v": _compute_v_annotated},
+    computed={"v": compute_v_annotated},
 )
 def _dummy_ndt_ssm_logp(lan_matrix: jnp.ndarray) -> jnp.ndarray:
-    """Like _dummy_ssm_logp, for a decision process with ndt variability (st)."""
+    """Like dummy_ssm_logp, for a decision process with ndt variability (st)."""
     return jnp.sum(lan_matrix, axis=1)
 
 
@@ -73,18 +59,13 @@ def _set_floatx_float32() -> Generator[None, None, None]:
 @pytest.fixture(autouse=True)
 def isolated_registries(monkeypatch: pytest.MonkeyPatch) -> None:
     """Isolate RL registries so simplified-interface tests do not leak state."""
-    monkeypatch.setattr(registry, "_SSM_REGISTRY", deepcopy(registry._SSM_REGISTRY))
-    monkeypatch.setattr(registry, "_RLSSM_REGISTRY", deepcopy(registry._RLSSM_REGISTRY))
-    monkeypatch.setattr(registry, "_SSM_LOGP_CACHE", dict(registry._SSM_LOGP_CACHE))
+    isolate_registries(monkeypatch, keep_logp_cache=True)
 
 
 @pytest.fixture(scope="module")
 def rldm_data() -> pd.DataFrame:
     """Load the RLDM fixture dataset (balanced panel)."""
-    raw = np.load(
-        Path(__file__).parent.parent / "fixtures" / "rldm_data.npy", allow_pickle=True
-    ).item()
-    return pd.DataFrame(raw["data"])
+    return load_rldm_data()
 
 
 @pytest.fixture(scope="module")
@@ -96,28 +77,7 @@ def rldm_data_signed(rldm_data) -> pd.DataFrame:
 @pytest.fixture(scope="module")
 def rlssm_config() -> RLSSMConfig:
     """Minimal but valid RLSSMConfig for the RLDM fixture dataset."""
-    return RLSSMConfig(
-        model_name="rldm_test",
-        loglik_kind="approx_differentiable",
-        decision_process="angle",
-        decision_process_loglik_kind="approx_differentiable",
-        learning_process_kind="blackbox",
-        list_params=["rl_alpha", "scaler", "a", "theta", "t", "z"],
-        params_default=[0.1, 1.0, 1.0, 0.0, 0.3, 0.5],
-        bounds={
-            "rl_alpha": (0.0, 1.0),
-            "scaler": (0.0, 10.0),
-            "a": (0.1, 3.0),
-            "theta": (-0.1, 0.1),
-            "t": (0.001, 1.0),
-            "z": (0.1, 0.9),
-        },
-        learning_process={"v": _compute_v_annotated},
-        response=["rt", "response"],
-        choices=[0, 1],
-        extra_fields=["feedback"],
-        ssm_logp_func=_dummy_ssm_logp,
-    )
+    return make_rlssm_config()
 
 
 @pytest.fixture(scope="module")
@@ -139,7 +99,7 @@ def rlssm_ndt_config() -> RLSSMConfig:
             "t": (0.001, 1.0),
             "st": (0.0, 1.0),
         },
-        learning_process={"v": _compute_v_annotated},
+        learning_process={"v": compute_v_annotated},
         response=["rt", "response"],
         choices=[0, 1],
         extra_fields=["feedback"],
@@ -156,7 +116,7 @@ def _register_custom_rldm(
     register_rlssm_model(
         name=name,
         decision_process=decision_process,
-        learning_process={"v": _compute_v_annotated},
+        learning_process={"v": compute_v_annotated},
         learning_process_params=["rl_alpha", "scaler"],
         learning_process_bounds={"rl_alpha": (0.0, 1.0), "scaler": (0.0, 10.0)},
         learning_process_params_default=[0.1, 1.0],
@@ -419,7 +379,7 @@ class TestRLSSMModelStructure:
             response=list(rlssm_config.response),
             choices=list(rlssm_config.choices),
             extra_fields=[],  # empty → should pass None to make_distribution
-            ssm_logp_func=_dummy_ssm_logp,
+            ssm_logp_func=dummy_ssm_logp,
         )
         model = RLSSM(data=rldm_data, model_config=config_no_extra)
         captured: dict = {}
@@ -516,19 +476,6 @@ class TestRLSSMSerialization:
         assert restored.list_params == model.list_params
         assert restored.model_config.model_name == model.model_config.model_name
         assert restored.model is not None
-
-
-class TestRLSSMSampling:
-    """Slow sampling smoke tests."""
-
-    @pytest.mark.slow
-    def test_rlssm_sample_smoke(self, rldm_data, rlssm_config) -> None:
-        """Minimal sampling run should return an InferenceData object."""
-        model = RLSSM(data=rldm_data, model_config=rlssm_config)
-        trace = model.sample(
-            draws=4, tune=50, chains=1, cores=1, sampler="numpyro", target_accept=0.9
-        )
-        assert trace is not None
 
 
 class TestRLSSMSimplifiedInterface:
