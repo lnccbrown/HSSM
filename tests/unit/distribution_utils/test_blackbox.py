@@ -1,7 +1,5 @@
 """Regression tests for arbitrary Python likelihood callbacks."""
 
-from pathlib import Path
-
 import numpy as np
 import onnxruntime
 import pymc as pm
