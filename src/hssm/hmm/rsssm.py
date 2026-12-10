@@ -1199,9 +1199,10 @@ class RSSSM(HSSMBase):
             When ``True``, attach the per-trial ``log_likelihood`` group via
             :meth:`compute_log_likelihood` (needed for ``arviz.loo``).
             Defaults to ``False``: unlike a standard HSSM model whose per-trial
-            logp is vectorised, RSSSM reconstructs it post-hoc with a pure-NumPy
-            forward filter over every draw (``O(chains·draws·N·T)``), which is
-            costly on large posteriors — so it is opt-in here (call
+            logp is vectorised, RSSSM reconstructs it post-hoc by rerunning the
+            forward filter over every draw (``O(chains·draws·N·T)``, compiled
+            and batched over draws and participants), which takes seconds to
+            minutes on large posteriors — so it is opt-in here (call
             ``compute_log_likelihood`` later instead if preferred).
 
         Notes
@@ -1388,14 +1389,16 @@ class RSSSM(HSSMBase):
         The sampler graph contributes only the scalar marginal (§3.4), so the
         ``log_likelihood`` group needed by ``arviz.loo`` is
         reconstructed here from the saved posterior: per draw, the forward
-        filter's running log-evidence yields ``delta_t = logZ_t - logZ_{t-1}``,
-        whose per-participant sum equals the marginal the sampler used.
+        filter's step log-normaliser of each trial is ``delta_t = logZ_t -
+        logZ_{t-1}`` for the running log-evidence ``logZ_t``, and their
+        per-participant sum equals the marginal the sampler used.
 
         The per-trial terms are one-step-ahead predictives and are serially
         dependent within a participant, so the ``arviz.loo`` estimate
         is an *approximate* leave-one-out (use it as a relative comparison score,
-        not an exact LOO).  This recomputes the forward filter for every
-        posterior draw, so it can be slow on large posteriors.
+        not an exact LOO).  This reruns the forward filter, compiled and
+        batched over draws and participants, for every posterior draw, and
+        evaluates the emission once per draw.
 
         Parameters
         ----------

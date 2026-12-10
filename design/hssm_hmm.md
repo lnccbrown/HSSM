@@ -23,13 +23,13 @@ SAMPLE-TIME  (each NUTS leapfrog step):
     -> pm.Potential("hmm_loglik", L)
     -> idata.posterior(theta_switching, theta_shared, P, pi0)
 
-POST-HOC  (called once by the user, eager NumPy):
-  same forward recursion, NumPy implementation
+POST-HOC  (called once by the user, on the saved posterior):
+  same forward scan, compiled once, batched over draws and participants
     +-- + backward sample          -> infer_regimes()           -> posterior_regimes
     +-- + delta_t = log Z_t - log Z_{t-1} -> compute_log_likelihood() -> idata.log_likelihood
 ```
 
-Sample-time is one JIT-compile unit, roughly constant in `N`. Post-hoc is decoupled from the sampler backend (NumPy), so it works uniformly across all emission backends (analytical / LAN-jax / LAN-pytensor).
+Sample-time is one JIT-compile unit, roughly constant in `N`. Post-hoc is decoupled from the sampler backend (a compiled PyTensor function on NumPy arrays), so it works uniformly across all emission backends (analytical / LAN-jax / LAN-pytensor).
 
 **Load-bearing decisions** (full justification and prototype evidence in §10.1):
 
@@ -223,7 +223,7 @@ The forward algorithm above produces a *scalar* marginal log-likelihood `L_n = l
 
 This is exactly what the tutorial does, and the feasibility prototype confirmed it: under the scalar-marginal contribution, chains converge to the same mode and posteriors match the tutorial bit-for-bit (R-hat ≈ 1.0).
 
-**Implication for the `make_distribution` per-trial contract.** Because v1 contributes a single scalar via `pm.Potential`, it bypasses `make_distribution`'s per-trial assumption (Section 2.2) rather than satisfying it. Downstream tooling that wants per-trial log-likelihood (`log_likelihood` group, `arviz.loo`) gets it *post-hoc*: the same compiled forward function used by FFBS (Section 5.5) computes per-trial one-step-ahead contributions from any saved posterior draw in pure NumPy, and the result is attached to the returned `DataTree` if requested. See Section 5.6.
+**Implication for the `make_distribution` per-trial contract.** Because v1 contributes a single scalar via `pm.Potential`, it bypasses `make_distribution`'s per-trial assumption (Section 2.2) rather than satisfying it. Downstream tooling that wants per-trial log-likelihood (`log_likelihood` group, `arviz.loo`) gets it *post-hoc*: the same compiled forward function used by FFBS (Section 5.5) computes per-trial one-step-ahead contributions from any saved posterior draw, and the result is attached to the returned `DataTree` if requested. See Section 5.6.
 
 ### 3.5 Per-participant batching — one scan, not N
 
@@ -336,7 +336,7 @@ flowchart TD
 | 3 | `_build_pymc_model` — opens one `pm.Model()`, declares all RVs, adds the forward `pm.Potential` (no bambi) | §5.4, decision 10.1.8 |
 | 4 | `self.sample(...)` overridden — calls `pm.sample(model=self.pymc_model, ...)` | §6.3 |
 | 5 | Returned `xarray.DataTree` holds `P`, `pi0`, switching and shared params. The hidden regimes `s_t` are **never sampled** — the forward algorithm sums them out inside the likelihood in stage 3, so NUTS sees a purely continuous parameter space. | §3.3, §3.4 |
-| 6 | `infer_regimes(idata)` reconstructs the regime trajectories from the posterior using FFBS — separately, post-hoc, in NumPy. `compute_log_likelihood(idata)` likewise reconstructs per-trial logp for `arviz.loo`. | §5.5, §5.6 |
+| 6 | `infer_regimes(idata)` reconstructs the regime trajectories from the posterior using FFBS — separately, post-hoc, outside the sampler. `compute_log_likelihood(idata)` likewise reconstructs per-trial logp for `arviz.loo`. | §5.5, §5.6 |
 
 **Diagram 2 — Inside the PyMC model.** What `_build_pymc_model` (Section 5.4)
 assembles. Every node is declared in one `pm.Model()` context in dependency
@@ -658,11 +658,11 @@ and LAN emission backends (Section 5.2; decision 10.1.6).
 **Why this exists.** NUTS samples only continuous parameters, so the likelihood used at sampling time marginalises the discrete regimes `s_{n,t}` out via the forward algorithm (Section 3.3). The posterior therefore contains `theta`, `P`, `pi0` — but no regimes. `infer_regimes` reconstructs them after sampling: for each posterior draw of `theta`, it runs FFBS to draw one plausible regime sequence per participant, conditional on that draw and the observed trials. Repeating over `n_draws` posterior samples gives a posterior over regime sequences.
 
 **The algorithm (three steps, per draw, per participant):**
-1. **Forward filter** — same recursion as Section 3.3, run in pure NumPy on one `theta`-draw, yielding `log_alpha_t(k)` for every trial.
+1. **Forward filter** — the scan of Section 3.3, compiled once and run on many `theta`-draws at a time (draws and participants share its batch axis), yielding `log_alpha_t(k)` for every trial.
 2. **Sample the terminal state** — `s_T ~ Categorical(softmax_k(log_alpha_T(k)))`.
 3. **Backward sample** `t = T-1` down to `1` — `s_t ~ Categorical` with log-weights `log_alpha_t(k) + log P[k, s_{t+1}]`. The Markov property guarantees this is a valid draw from the joint smoothing distribution `p(s_{1:T} | y_{1:T}, theta)`.
 
-Footprint: one file (`hssm/hmm/ffbs.py`), no differentiable Op (pure NumPy), reuses the emission callable from sampling time. The same machinery powers `compute_log_likelihood` (Section 5.6).
+Footprint: one file (`hssm/hmm/ffbs.py`), no differentiable Op (the backward sampling is NumPy, vectorised over draws and participants), reuses the emission callable from sampling time. The same machinery powers `compute_log_likelihood` (Section 5.6).
 
 ```python
 def infer_regimes(
@@ -699,7 +699,7 @@ def compute_log_likelihood(
 
 Behavior:
 - Uses `self.traces` if `idata is None`.
-- For each posterior draw, evaluates the forward algorithm in pure NumPy (using the same compiled emission callable as `infer_regimes`) and computes the per-trial one-step-ahead contributions `delta_t = log_Z_t - log_Z_{t-1}`, where `log_Z_t = logsumexp_k log_alpha_t(k)` is the running log-evidence. By construction `sum_t delta_t` equals the scalar marginal `L` the sampler used.
+- For each posterior draw, runs the forward scan (compiled once and batched over draws and participants, using the same compiled emission callable as `infer_regimes`) and takes its step log-normalisers as the per-trial one-step-ahead contributions `delta_t = log_Z_t - log_Z_{t-1}`, where `log_Z_t` is the running log-evidence. By construction `sum_t delta_t` equals the scalar marginal `L` the sampler used.
 - Attaches the result to `idata.log_likelihood` as a flat `(chain, draw, __obs__)` array — one entry per *real* (non-padded) trial, in participant-major order — ready for `arviz.loo`.
 
 This keeps the sampler graph simple (one scalar `pm.Potential`, Section 3.4) while still producing the per-trial array `arviz` expects — computed once, after sampling, from the saved posterior.

@@ -61,6 +61,9 @@ def make_hmm_logp_op(
     Callable
         ``builder(param_values, log_P, log_pi0)`` which adds the
         ``pm.Potential`` to the active model and returns its tensor.
+        ``log_P`` is ``(K, K)``/``(1, K, K)`` (shared) or ``(N, K, K)`` (per
+        participant), ``log_pi0`` is ``(K,)`` or ``(N, K)``; see
+        :func:`~hssm.hmm.likelihoods.forward.forward_log_marginal`.
     """
     N, T = n_participants, n_trials
     n_cols = data_padded.shape[-1]
