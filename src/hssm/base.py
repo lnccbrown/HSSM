@@ -771,8 +771,9 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             the sampler's built-in initial-value jitter and uses its own controlled
             `initval_jitter` instead.
         init: optional
-            Initialization method to use for the sampler. If any of the NUTS samplers
-            is used, defaults to `"adapt_diag"`. Otherwise, defaults to `"auto"`.
+            Initialization method to use for the sampler. Defaults to `"adapt_diag"`
+            for the "pymc", "numpyro" and "blackjax" samplers, and to `"auto"`
+            otherwise, including "nutpie", which ignores it.
         initvals: optional
             Pass initial values to the sampler. This can be a dictionary of initial
             values for parameters of the model, or a string "map" to use initialization
@@ -883,7 +884,9 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             self._update_extra_fields()
 
         if init is None:
-            if sampler in ["pymc", "numpyro", "blackjax", "nutpie"]:
+            # nutpie runs its own initialisation and ignores `init`; PyMC warns on
+            # every call that sets it to anything but "auto".
+            if sampler in ["pymc", "numpyro", "blackjax"]:
                 init = "adapt_diag"
             else:
                 init = "auto"
