@@ -173,10 +173,41 @@ def test_lapses_are_fitted_with_rsssm_fixed_mixture():
 
 
 def test_pi0_is_judged_at_group_level_when_estimated():
-    post = xr.Dataset({"P": ("x", [0.0]), "pi0": ("y", [0.5])})
+    params = {p: ("n", [0.0]) for p in ("v", "a", "z", "t")}
+    post = xr.Dataset({"P": ("x", [0.0]), "pi0": ("y", [0.5]), **params})
     assert script._nodes("none", post) == (["P", "pi0"], ["v", "a", "z", "t"])
     assert script._nodes("none", post.drop_vars("pi0"))[0] == ["P"]
     assert script._nodes("full", post)[1] == []
+
+
+def _draws(name, *shape):
+    """A posterior variable of the given shape after (chain, draw) = (1, 1)."""
+    dims = ("chain", "draw", *(f"{name}_dim_{i}" for i in range(len(shape))))
+    return dims, np.zeros((1, 1, *shape))
+
+
+def test_per_person_P_and_its_pi0_are_judged_per_person():
+    """With one P per person, P and a pi0 per person are person-level nodes."""
+    post = xr.Dataset(
+        {
+            "P": _draws("P", 3, 2, 2),
+            "pi0": _draws("pi0", 3, 2),
+            "switch_logit_mu": _draws("mu", 2, 1),
+            "switch_logit_sigma": _draws("sigma", 2),
+            **{p: _draws(p, 3) for p in ("v", "a", "z", "t")},
+        }
+    )
+    population = ["switch_logit_mu", "switch_logit_sigma"]
+    params = ["v", "a", "z", "t"]
+    assert script._nodes("none", post) == (population, [*params, "P", "pi0"])
+    assert script._nodes("full", post) == (population + params, ["P", "pi0"])
+    assert script._nodes("partial", post, ["v", "a"]) == (
+        population + ["z", "t"],
+        ["v", "a", "P", "pi0"],
+    )
+    # A single pi0 (an estimated Dirichlet) stays at the group level.
+    one_pi0 = post.assign(pi0=_draws("pi0_one", 2))
+    assert script._nodes("none", one_pi0) == (population + ["pi0"], [*params, "P"])
 
 
 def test_device_count_follows_chains_unless_set(monkeypatch):
