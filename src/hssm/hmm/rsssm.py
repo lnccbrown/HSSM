@@ -1618,3 +1618,131 @@ class RSSSM(HSSMBase):
         if ax is None:
             _, ax = plt.subplots(figsize=(12, 3))
         return _draw_regime_recovery(freq, true_regimes, ax=ax)
+
+    @theme.themed
+    def plot_participant_regimes(
+        self,
+        regimes_idata: DataTree | None = None,
+        participants: Sequence[int] | None = None,
+        true_regimes: Any = None,
+        idata: DataTree | None = None,
+        n_draws: int = 200,
+        seed: int | None = None,
+        ncols: int = 1,
+    ):
+        """Plot each participant's regime probabilities, with their own estimates.
+
+        One panel per participant, drawn as :meth:`plot_regime_recovery` draws
+        one, and titled with the posterior means of that participant's own
+        parameters: per regime for a switching parameter, and ``P(stay)`` per
+        regime with a transition matrix per participant
+        (:class:`LogisticNormalTransitions`).  A participant's own parameters
+        are the pooled ones under partial pooling and every inferred one under
+        no pooling; under full pooling the titles name the participant only.
+
+        Parameters
+        ----------
+        regimes_idata
+            Output of :meth:`infer_regimes`; computed on the fly from ``idata``
+            when ``None``.
+        participants
+            Indices (``0`` to ``N - 1``, in the data's order) of the
+            participants to plot; all of them when ``None``.
+        true_regimes
+            Optional true regime sequences, one per participant (an ``(N, T)``
+            array or a list of sequences), drawn as in
+            :meth:`plot_regime_recovery`.
+        idata
+            The posterior whose means go in the titles (and from which
+            ``infer_regimes`` runs); the model's traces when ``None``.
+        n_draws, seed
+            Forwarded to :meth:`infer_regimes` when ``regimes_idata is None``.
+        ncols
+            Number of columns of panels.
+
+        Returns
+        -------
+        matplotlib.figure.Figure
+        """
+        import matplotlib.pyplot as plt
+
+        posterior_tree = (
+            idata if idata is not None else getattr(self, "_inference_obj", None)
+        )
+        if regimes_idata is None:
+            regimes_idata = self.infer_regimes(
+                posterior_tree, n_draws=n_draws, seed=seed
+            )
+        freq = regimes_idata.posterior_regimes[  # type: ignore[attr-defined]
+            "regime_sample_frequency"
+        ].values  # (N, T, K)
+        N = freq.shape[0]
+        chosen = list(range(N)) if participants is None else list(participants)
+        for p in chosen:
+            if not (isinstance(p, (int, np.integer)) and 0 <= p < N):
+                raise ValueError(
+                    f"participants must be indices from 0 to {N - 1}, got {p!r}."
+                )
+        if not chosen:
+            raise ValueError("participants is empty; name at least one.")
+        if ncols < 1:
+            raise ValueError(f"ncols must be at least 1, got {ncols}.")
+        labels = self._participant_labels()
+        summaries = self._participant_summaries(posterior_tree)
+        nrows = -(-len(chosen) // ncols)
+        width = 12.0 if ncols == 1 else 6.0 * ncols
+        fig, axes = plt.subplots(
+            nrows, ncols, figsize=(width, 2.6 * nrows), squeeze=False
+        )
+        for i, p in enumerate(chosen):
+            ax = axes.flat[i]
+            truth = None if true_regimes is None else true_regimes[p]
+            _draw_regime_recovery(freq[p], truth, ax=ax)
+            title = f"participant {labels[p]}"
+            if summaries:
+                title += ": " + summaries[p]
+            ax.set_title(title, fontsize=9, loc="left")
+            if i > 0 and ax.get_legend() is not None:
+                ax.get_legend().remove()  # one legend, in the first panel
+            if i < len(chosen) - ncols:
+                ax.set_xlabel("")
+        for ax in axes.flat[len(chosen) :]:
+            ax.set_visible(False)
+        fig.tight_layout()
+        return fig
+
+    def _participant_labels(self) -> list[Any]:
+        """Return each participant's label, in the order of the padded panel."""
+        col = self.participant_col
+        if col in self.data.columns:
+            return list(dict.fromkeys(self.data[col].tolist()))
+        return list(range(self.n_participants))
+
+    def _participant_summaries(self, idata: DataTree | None) -> list[str]:
+        """Return the posterior means of each participant's own parameters."""
+        if idata is None or "posterior" not in idata:
+            return []
+        post = idata["posterior"].to_dataset()
+        if isinstance(self.model_config.pooling, NoPooling):
+            names = [n for n in self.list_params or [] if n in post]
+        else:
+            names = [n for n in self.list_params or [] if n in self._person_params]
+        per_person_P = isinstance(
+            self.model_config.transition_prior, LogisticNormalTransitions
+        )
+        if not names and not per_person_P:
+            return []
+        means = {n: post[n].values.mean(axis=(0, 1)) for n in names}
+        if per_person_P:
+            P = post["P"].values.mean(axis=(0, 1))  # (N, K, K)
+            means["P(stay)"] = np.diagonal(P, axis1=-2, axis2=-1)
+
+        def _fmt(x: np.ndarray) -> str:
+            x = np.atleast_1d(x)
+            inner = ", ".join(f"{v:.2f}" for v in x)
+            return inner if x.size == 1 else f"({inner})"
+
+        return [
+            "; ".join(f"{name} {_fmt(m[n])}" for name, m in means.items())
+            for n in range(self.n_participants)
+        ]
