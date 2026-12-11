@@ -348,6 +348,17 @@ class PartialPooling:
         Optional priors for the population nodes, keyed by node name (e.g.
         ``{"v_sigma": {"name": "HalfNormal", "sigma": 0.5}}``), as prior dicts
         or ``bmb.Prior``.  The defaults are those of the math doc §3.2.
+
+    Notes
+    -----
+    The population nodes are ``<name>_mu`` and ``<name>_sigma`` for each
+    pooled parameter, ``v_gap_mu`` and ``v_gap_sigma`` for v's gaps and
+    ``a_shift_mu`` and ``a_shift_sigma`` for a's shift (the half-normal
+    increments have a ``_sigma`` node only).  Each participant's values are
+    the deterministics ``v`` ``(N, K)``, ``a`` ``(N,)`` or ``(N, 2)``, ``z``
+    ``(N,)`` and ``t`` ``(N,)``, and ``v_regime_mean`` ``(K,)`` holds the
+    population mean of ``v`` in each regime.  Every spread starts at 0.1, and
+    a partially pooled model samples with nutpie by default.
     """
 
     params: tuple[str, ...]

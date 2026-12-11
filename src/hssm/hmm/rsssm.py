@@ -223,18 +223,43 @@ class RSSSM(HSSMBase):
     model_config
         Pre-built ``RSSSMConfig`` (advanced path).  Mutually exclusive with the
         granular args above.
-    transition_prior, ordering, pooling
-        Spec inputs (dataclass, HSSM-style dict, or shorthand) for the Markov
-        chain structure and label-switching.
+    transition_prior
+        The prior of the transition matrix ``P``:
+
+        - ``None`` (the default): one global ``P`` whose rows have the sticky
+          ``StickyDirichlet(diag=20, offdiag=2)`` prior; also
+          ``{"sticky_diag": ..., "sticky_offdiag": ...}``.
+        - ``{"name": "Dirichlet", "alpha": ...}``, a ``bmb.Prior`` or a
+          ``DirichletConcentration``: one global ``P`` with that concentration.
+        - ``LogisticNormalTransitions()`` (experimental): one ``P`` per
+          participant, ``(N, K, K)``, logistic-normal across participants
+          (see :class:`hssm.hmm.LogisticNormalTransitions`).  It samples with
+          nutpie by default.
+    ordering
+        How the regimes are labelled (label-switching): ``None`` / ``"auto"``
+        orders them on ``v`` when ``v`` switches, else on another switching
+        parameter (never ``p_outlier``); ``{"name": "a", "direction":
+        "desc"}`` (or ``OrderByParam``) orders them on a named one, and
+        ``"none"`` does not order them.  Partial pooling orders on ``v``.
+    pooling
+        How parameters are shared across participants: ``None`` / ``"full"``
+        (everybody shares every parameter), ``"none"`` (each participant has
+        their own, with independent priors) or ``PartialPooling(params=(...))``
+        (experimental): the named parameters are drawn per participant from
+        population distributions fitted in the same model, and the others
+        stay shared (see :class:`hssm.hmm.PartialPooling`).  Partial pooling
+        samples with nutpie by default.
     initial_distribution
         The distribution ``pi0`` of each participant's first regime:
 
         - ``"uniform"`` (the default, also ``None``): ``1 / K`` per regime.
         - ``"stationary"``: the stationary distribution of the transition
           matrix, ``pi0 P = pi0``, the long-run share of trials in each
-          regime.  ``P`` is global, so every participant starts from the same
-          ``pi0``.  It adds no parameters and is exposed as the deterministic
-          ``pi0``.  It assumes the session starts in equilibrium, as if the
+          regime.  With a global ``P`` every participant starts from the same
+          ``pi0``; with ``LogisticNormalTransitions`` each participant starts
+          from the stationary distribution of their own ``P``.  It adds no
+          parameters and is exposed as the deterministic ``pi0``.  It
+          assumes the session starts in equilibrium, as if the
           regime chain had already been running; a warm-up phase, in which
           early trials favour one regime, breaks that assumption (a fixed
           vector or a Dirichlet ``pi0`` describes such a start).
