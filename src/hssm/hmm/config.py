@@ -270,6 +270,13 @@ class RSSSMConfig(BaseModelConfig):
                 f"only, got K = {self.K}: how a shift of the same sign for everyone "
                 "generalises beyond two regimes is open."
             )
+        for name in ("z", "t"):
+            if name in spec.params and name in self.switching_params:
+                raise NotImplementedError(
+                    f"{name!r} is pooled the same in every regime only; drop it "
+                    "from switching_params, or from PartialPooling.params to let "
+                    "it switch with one value for everyone."
+                )
         if isinstance(self.ordering, NoOrdering):
             raise NotImplementedError(
                 "Partial pooling needs an ordering: each participant's `v` is "
