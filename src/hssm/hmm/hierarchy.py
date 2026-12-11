@@ -8,10 +8,11 @@ the population nodes and a standard-normal offset (math doc §3.2).
 - ``v`` (the ordering anchor) is ordered per participant by construction:
   ``v(n, 0) = v_mu + v_sigma * eps`` and each later regime adds a positive gap
   (subtracts it, for a descending order) drawn from the gap's own population.
+- ``a`` the same in every regime: ``log a(n) = a_mu + a_sigma * eps``.
 
 The per-participant values are exposed as ``pm.Deterministic`` nodes named
-after the parameter (``v``), so the posterior holds them under the same names
-as under no pooling.
+after the parameter (``v``, ``a``), so the posterior holds them under the same
+names as under no pooling.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 #: silently exceeded.
 POOLABLE_SUPPORT: dict[str, tuple[float, float]] = {
     "v": (-np.inf, np.inf),
+    "a": (0.0, np.inf),
 }
 
 #: Starting value of every spread between participants (the prototype's
@@ -52,10 +54,14 @@ def _half_normal(sigma: float) -> dict[str, Any]:
     return {"name": "HalfNormal", "sigma": sigma}
 
 
-# Default priors (math doc §3.2), on the link scale.
+# Default priors (math doc §3.2), on the link scale.  The population mean of
+# log a is HSSM's HDDM group mean, Gamma(mean 1.5, sd 0.75), moment-matched
+# onto the log scale.
 _DEFAULT_PRIORS: dict[str, dict[str, Any]] = {
     "v_mu": _normal(0.0, 2.0),
     "v_sigma": _half_normal(0.4),
+    "a_mu": _normal(0.294, 0.472),
+    "a_sigma": _half_normal(0.3),
 }
 
 # Priors of a positive increment's population, per distribution: v's gap
@@ -195,6 +201,13 @@ class PooledBuilder:
         """Create pooled parameter ``name``; return (value, has_regime)."""
         if name == "v":
             return self._make_v(), True
+        if name == "a":
+            if "a" in self.switching:
+                raise NotImplementedError(
+                    "`a` cannot be both switching and pooled yet; drop it from "
+                    "switching_params to pool it the same in every regime."
+                )
+            return self._make_shared("a", pt.exp), False
         raise NotImplementedError(f"{name!r} cannot be pooled.")
 
     def _make_v(self) -> pt.TensorVariable:
@@ -216,3 +229,11 @@ class PooledBuilder:
         mean_steps = pt.concatenate([pt.atleast_1d(mu), sign * gap_means])
         pm.Deterministic("v_regime_mean", pt.cumsum(mean_steps))
         return v
+
+    def _make_shared(self, name: str, inverse_link, init_mu: float | None = None):
+        """Return a parameter the same in every regime, one value per participant."""
+        N = self.n_participants
+        mu = self._node(f"{name}_mu", _DEFAULT_PRIORS[f"{name}_mu"], initval=init_mu)
+        sigma = self._spread(f"{name}_sigma", _DEFAULT_PRIORS[f"{name}_sigma"])
+        eps = self._offset(f"{name}_offset", (N,))
+        return pm.Deterministic(name, inverse_link(mu + sigma * eps))

@@ -264,6 +264,11 @@ class RSSSMConfig(BaseModelConfig):
                 "A switching (inferred) `p_outlier` is not supported under "
                 "partial pooling; pass a fixed length-K vector instead."
             )
+        if "a" in spec.params and "a" in self.switching_params:
+            raise NotImplementedError(
+                "`a` cannot be both switching and pooled yet; drop it from "
+                "switching_params to pool it the same in every regime."
+            )
         if isinstance(self.ordering, NoOrdering):
             raise NotImplementedError(
                 "Partial pooling needs an ordering: each participant's `v` is "
