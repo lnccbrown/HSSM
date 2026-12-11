@@ -87,6 +87,7 @@ FIT_SETTINGS: dict[str, Any] = {
     "pooled": None,
     "gap": "lognormal",
     "switching": SWITCHING_PARAMS,
+    "transitions": "dirichlet",
     "nuts_sampler": None,
     "chains": 4,
     "draws": 1000,
@@ -194,10 +195,11 @@ def data_hash(data) -> str:
     return hashlib.sha256(values.tobytes()).hexdigest()
 
 
-#: Population nodes of partial pooling (those of the fitted model are judged).
+#: Population nodes of partial pooling and of a transition matrix per person
+#: (those of the fitted model are judged).
 _POPULATION_NODES = [
     f"{name}_{part}"
-    for name in ("v", "v_gap", "a", "a_shift", "z", "t")
+    for name in ("v", "v_gap", "a", "a_shift", "z", "t", "switch_logit")
     for part in ("mu", "sigma")
 ]
 
@@ -209,19 +211,29 @@ def _nodes(pooling: str, posterior, pooled=None) -> tuple[list[str], list[str]]:
     ``P`` and, when it is estimated, the initial distribution ``pi0``; under
     full pooling every node is shared. Under partial pooling the pooled
     parameters are judged per person, and the population nodes and the
-    parameters kept global as group-level nodes. A fixed parameter has no
-    node.
+    parameters kept global as group-level nodes. A transition matrix per
+    person (``--transitions logistic-normal``) is judged per person under
+    every pooling, with its population nodes at the group level. A fixed
+    parameter has no node.
     """
-    shared = ["P"] + (["pi0"] if "pi0" in posterior else [])
+    # A transition matrix per person, (chain, draw, N, K, K), is judged per
+    # person, and its population nodes as group-level nodes; so is a pi0 per
+    # person (the stationary start of each person's P).
+    person_P = "P" in posterior and posterior["P"].ndim == 5
+    shared = [] if person_P else ["P"]
+    if "pi0" in posterior and not person_P:
+        shared.append("pi0")
+    person_shared = ["P"] if person_P else []
     params = [p for p in ("v", "a", "z", "t") if p in posterior]
+    population = [n for n in _POPULATION_NODES if n in posterior]
     if pooling == "none":
-        return shared, params
+        return population + shared, params + person_shared
     if pooling == "partial":
         pooled = list(pooled or [])
-        population = [n for n in _POPULATION_NODES if n in posterior]
         kept_global = [p for p in params if p not in pooled]
-        return population + kept_global + shared, [p for p in params if p in pooled]
-    return params + shared, []
+        person = [p for p in params if p in pooled] + person_shared
+        return population + kept_global + shared, person
+    return population + params + shared, person_shared
 
 
 def _chain_regime_probs(model, idata, n_draws: int, seed: int) -> np.ndarray:
@@ -375,6 +387,8 @@ def _tag(args: argparse.Namespace, seed: int) -> str:
     switching = _switching(args)
     if switching != SWITCHING_PARAMS:
         parts.append("sw" + "".join(switching))
+    if getattr(args, "transitions", "dirichlet") != FIT_SETTINGS["transitions"]:
+        parts.append("lnP")
     if getattr(args, "nuts_sampler", None):
         parts.append(args.nuts_sampler)
     defaults = {**DATA_SETTINGS, **FIT_SETTINGS}
@@ -425,10 +439,13 @@ def _switching(args: argparse.Namespace) -> list[str]:
 def _model(data, args: argparse.Namespace):
     """Return the fitted model; lapses get RSSSM's fixed ``p_outlier`` mixture."""
     from hssm import RSSSM
+    from hssm.hmm import LogisticNormalTransitions
 
     extra: dict[str, Any] = {}
     if args.p_outlier > 0:
         extra["p_outlier"] = [args.p_outlier] * 2  # fixed, the same in both regimes
+    if getattr(args, "transitions", "dirichlet") == "logistic-normal":
+        extra["transition_prior"] = LogisticNormalTransitions()
     return RSSSM(
         data=data,
         model="ddm",
@@ -446,6 +463,7 @@ def _model_info(args: argparse.Namespace) -> dict[str, Any]:
         "switching_params": _switching(args),
         "pooling": args.pooling,
         "p_outlier": [args.p_outlier] * 2 if args.p_outlier > 0 else None,
+        "transitions": getattr(args, "transitions", "dirichlet"),
         "priors": "RSSSM defaults",
     }
     if args.pooling == "partial":
@@ -923,6 +941,13 @@ def main(argv: list[str] | None = None) -> int:
         choices=POOLABLE,
         default=SWITCHING_PARAMS,
         help="The switching parameters (default v a).",
+    )
+    ap.add_argument(
+        "--transitions",
+        choices=["dirichlet", "logistic-normal"],
+        default=FIT_SETTINGS["transitions"],
+        help="The transition matrix: one global matrix with sticky Dirichlet "
+        "rows (default), or one per person, logistic-normal across people.",
     )
     ap.add_argument(
         "--nuts-sampler",

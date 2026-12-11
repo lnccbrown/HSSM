@@ -12,7 +12,6 @@ import logging
 
 import numpy as np
 import pymc as pm
-import pytensor.tensor as pt
 import pytest
 import xarray as xr
 
@@ -26,7 +25,12 @@ from hssm.hmm.specs import (
     resolve_pooling,
 )
 
-from .conftest import eval_at_point, make_panel
+from .conftest import (
+    eval_at_point,
+    hmm_loglik_at,
+    make_panel,
+    point_from_values,
+)
 
 pytestmark = pytest.mark.usefixtures("pin_float64")
 
@@ -49,30 +53,6 @@ def _model(data, K=2, switching=("v", "a"), pooling=None, model="ddm", **kwargs)
         pooling=pooling if pooling is not None else PartialPooling(params=("v",)),
         **kwargs,
     )
-
-
-def _point(model, values):
-    """Return a value-variable point from constrained values per free RV.
-
-    Each value is mapped through its RV's transform, so that a point can be
-    set in the constrained space (e.g. ``v`` itself for an ordered ``v``).
-    """
-    pymc_model = model.pymc_model
-    point = {}
-    for rv in pymc_model.free_RVs:
-        value_var = pymc_model.rvs_to_values[rv]
-        transform = pymc_model.rvs_to_transforms.get(rv)
-        x = np.asarray(values[rv.name], dtype="float64")
-        if transform is not None:
-            x = transform.forward(pt.as_tensor(x), *rv.owner.inputs).eval()
-        point[value_var.name] = np.asarray(x, dtype="float64")
-    return point
-
-
-def _hmm_loglik(model, values):
-    pymc_model = model.pymc_model
-    (potential,) = pymc_model.potentials
-    return float(eval_at_point(model, potential, _point(model, values)))
 
 
 def _pooled_values(
@@ -195,14 +175,14 @@ def test_zero_offsets_match_full_pooling(panel, direction):
     sign = 1.0 if direction == "asc" else -1.0
     v_mu, gap = 0.4, 1.3
     shared = {"a": np.array([0.9, 1.2]), "z": 0.45, "t": 0.2, "P": P_FIXED}
-    got = _hmm_loglik(pooled, _pooled_values(pooled, v_mu=v_mu, v_gap=gap, **shared))
+    got = hmm_loglik_at(pooled, _pooled_values(pooled, v_mu=v_mu, v_gap=gap, **shared))
     v = np.array([v_mu, v_mu + sign * gap])
     full_values = dict(shared)
     if direction == "asc":
         full_values["v"] = v
     else:  # the descending anchor is the negated ascending `v_ordered`
         full_values["v_ordered"] = -v
-    want = _hmm_loglik(full, full_values)
+    want = hmm_loglik_at(full, full_values)
     np.testing.assert_allclose(got, want, rtol=1e-12)
 
 
@@ -225,9 +205,9 @@ def test_offsets_match_no_pooling_at_the_same_person_values(panel):
         t=t,
         P=P_FIXED,
     )
-    got = _hmm_loglik(pooled, values)
-    v = eval_at_point(pooled, pooled.pymc_model["v"], _point(pooled, values))
-    want = _hmm_loglik(
+    got = hmm_loglik_at(pooled, values)
+    v = eval_at_point(pooled, pooled.pymc_model["v"], point_from_values(pooled, values))
+    want = hmm_loglik_at(
         none,
         {
             "v": v,
@@ -522,7 +502,9 @@ def test_pooled_a_zero_offsets_match_pooled_v_with_global_a(panel):
     )
     values_v = _pooled_values(pooled_v, v_mu=0.3, v_gap=1.2, a=1.1, **shared)
     np.testing.assert_allclose(
-        _hmm_loglik(pooled_va, values_va), _hmm_loglik(pooled_v, values_v), rtol=1e-12
+        hmm_loglik_at(pooled_va, values_va),
+        hmm_loglik_at(pooled_v, values_v),
+        rtol=1e-12,
     )
 
 
@@ -612,9 +594,9 @@ def test_switching_a_without_shift_matches_pooled_a(panel, gap):
     }
     values = _pooled_values(switching, v_mu=0.3, v_gap=1.2, gap=gap, **common)
     values.update(_shift_values(gap, -50.0))
-    got = _hmm_loglik(switching, values)
+    got = hmm_loglik_at(switching, values)
     shared_values = _pooled_values(shared_a, v_mu=0.3, v_gap=1.2, gap=gap, **common)
-    want = _hmm_loglik(shared_a, shared_values)
+    want = hmm_loglik_at(shared_a, shared_values)
     np.testing.assert_allclose(got, want, rtol=1e-12)
 
 
@@ -636,11 +618,11 @@ def test_switching_a_matches_no_pooling_at_the_same_person_values(panel):
         t=0.2,
         P=P_FIXED,
     )
-    got = _hmm_loglik(model, values)
-    point = _point(model, values)
+    got = hmm_loglik_at(model, values)
+    point = point_from_values(model, values)
     v = eval_at_point(model, model.pymc_model["v"], point)
     a = eval_at_point(model, model.pymc_model["a"], point)
-    want = _hmm_loglik(
+    want = hmm_loglik_at(
         none,
         {
             "v": v,
@@ -709,7 +691,7 @@ def _all_values(model, **overrides):
 
 def _person_values(model, values):
     """Each participant's v, a, z and t at ``values``."""
-    point = _point(model, values)
+    point = point_from_values(model, values)
     return {
         name: eval_at_point(model, model.pymc_model[name], point) for name in POOL_ALL
     }
@@ -781,7 +763,9 @@ def test_pooled_z_and_t_zero_offsets_match_global_z_and_t(panel):
         global_zt, v_mu=0.3, v_gap=1.2, z=0.45, t=0.2, **shared
     )
     np.testing.assert_allclose(
-        _hmm_loglik(pooled, values), _hmm_loglik(global_zt, global_values), rtol=1e-12
+        hmm_loglik_at(pooled, values),
+        hmm_loglik_at(global_zt, global_values),
+        rtol=1e-12,
     )
 
 
@@ -792,10 +776,10 @@ def test_pooled_z_and_t_match_no_pooling_at_the_same_person_values(panel, p_outl
     model = _pooled_all(panel, **lapses)
     none = _model(panel, pooling="none", **lapses)
     values = _all_values(model)
-    got = _hmm_loglik(model, values)
+    got = hmm_loglik_at(model, values)
     assert np.isfinite(got)
     person = _person_values(model, values)
-    want = _hmm_loglik(none, {**person, "P": P_FIXED})
+    want = hmm_loglik_at(none, {**person, "P": P_FIXED})
     np.testing.assert_allclose(got, want, rtol=1e-12)
 
 
@@ -811,8 +795,8 @@ def test_lapses_absorb_a_trial_faster_than_t(panel):
     t = _person_values(no_lapse, values)["t"]
     assert t[0] > fastest[0] and np.all(t[1:] < fastest[1:])
     below = dict(values, t_mu=np.log(fastest[0] - 0.01))
-    floor_cost = _hmm_loglik(no_lapse, below) - _hmm_loglik(no_lapse, values)
-    lapse_cost = _hmm_loglik(lapse, below) - _hmm_loglik(lapse, values)
+    floor_cost = hmm_loglik_at(no_lapse, below) - hmm_loglik_at(no_lapse, values)
+    lapse_cost = hmm_loglik_at(lapse, below) - hmm_loglik_at(lapse, values)
     assert floor_cost > 30.0
     assert lapse_cost < floor_cost / 2
 

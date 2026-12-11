@@ -20,6 +20,7 @@ from .specs import (
     DirichletInitialDistribution,
     FixedInitialDistribution,
     FullPooling,
+    LogisticNormalTransitions,
     NoOrdering,
     NoPooling,
     OrderByParam,
@@ -44,4 +45,5 @@ __all__ = [
     "FullPooling",
     "NoPooling",
     "PartialPooling",
+    "LogisticNormalTransitions",
 ]

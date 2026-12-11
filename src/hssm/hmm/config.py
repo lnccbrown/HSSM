@@ -22,6 +22,7 @@ from .specs import (
     AutoOrdering,
     FullPooling,
     InitialDistributionSpec,
+    LogisticNormalTransitions,
     NoOrdering,
     OrderingSpec,
     PartialPooling,
@@ -166,7 +167,9 @@ class RSSSMConfig(BaseModelConfig):
                 )
         # The transition prior must be shape-consistent with K (eagerly, so a
         # mismatched concentration matrix is caught here, not at build time).
-        if self.transition_prior is not None:
+        if self.transition_prior is not None and not isinstance(
+            self.transition_prior, LogisticNormalTransitions
+        ):
             self.transition_prior.concentration(self.K)
         # Fixed-per-regime values supplied through param_specs must have length K.
         for name, spec in self.param_specs.items():

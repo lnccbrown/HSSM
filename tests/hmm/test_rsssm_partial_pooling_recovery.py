@@ -1,4 +1,4 @@
-"""Slow recovery tests for RSSSM under partial pooling (#957, design §11.2).
+"""Slow recovery tests for hierarchical RSSSM (#957, design §11.2).
 
 One fit per pull request of the hierarchical release, at slow-test size (6
 people, 2 chains x (500 tuning + 500 draws), nutpie), each shared by that PR's
@@ -23,7 +23,7 @@ import pytest
 
 import hssm
 from hssm import RSSSM
-from hssm.hmm import PartialPooling
+from hssm.hmm import LogisticNormalTransitions, PartialPooling
 from hssm.hmm._recovery import (
     SLOW_TEST_SAMPLING,
     RecoveryPopulation,
@@ -274,3 +274,52 @@ def test_pooled_all_recovers_v_a_z_and_t(pooled_all_fit):
     margin = post["t"].values.max(axis=(0, 1)) - fastest
     _log.info("largest draw of t minus fastest RT, per person %s", np.round(margin, 4))
     assert np.all(margin < 0), margin
+
+
+# ---------------------------------------------------------------------------
+# PR 8: a transition matrix per participant
+# ---------------------------------------------------------------------------
+
+#: PR 8's population: the default one, stay logits spread 0.5 across people,
+#: one of the six with a small v gap.
+PERSON_P_POPULATION = RecoveryPopulation()
+# Twice the posterior-mean RMSE this fit gave in float64 (v 0.395, a 0.189,
+# z 0.047, t 0.052, P(stay) 0.037): a regression guard.  It covered v 11/12,
+# a 12/12, z 5/6, t 5/6 and P(stay) 12/12, with 12 divergences and R-hat at
+# most 1.010 (group) and 1.035 (person).  It took 142 s, sharing 4 CPUs with
+# other work.
+PERSON_P_MAX_RMSE = {"v": 0.79, "a": 0.38, "z": 0.094, "t": 0.10, "p_stay": 0.074}
+
+
+@pytest.fixture(scope="module")
+def person_p_fit():
+    """No pooling of v, a, z and t, with one logistic-normal P per person."""
+    data, truth = simulate_rsssm_population(
+        SEED, N_PEOPLE, N_TRIALS, PERSON_P_POPULATION
+    )
+    model = RSSSM(
+        data=data,
+        model="ddm",
+        K=2,
+        switching_params=["v", "a"],
+        pooling="none",
+        transition_prior=LogisticNormalTransitions(),
+    )
+    idata = model.sample(**SLOW_TEST_SAMPLING, random_seed=SEED, progressbar=False)
+    return model, idata, truth
+
+
+def test_person_p_recovers_stay_probabilities(person_p_fit):
+    """Each person's P(stay) is recovered, with the other blocks."""
+    _, idata, truth = person_p_fit
+    post = idata.posterior
+    assert post["P"].shape[-3:] == (N_PEOPLE, 2, 2)
+    np.testing.assert_allclose(post["P"].values.sum(axis=-1), 1.0, rtol=1e-12)
+    group = ["switch_logit_mu", "switch_logit_sigma"]
+    _check(idata, truth, PERSON_P_MAX_RMSE, group, ["v", "a", "z", "t", "P"])
+    stay = np.diagonal(post["P"].values, axis1=-2, axis2=-1).mean(axis=(0, 1))
+    _log.info(
+        "P(stay) posterior means %s; truth %s",
+        np.round(stay, 3).tolist(),
+        np.round(truth.p_stay, 3).tolist(),
+    )
