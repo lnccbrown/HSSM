@@ -1,0 +1,218 @@
+"""Partial pooling: population nodes and per-participant parameter values.
+
+Under :class:`~hssm.hmm.specs.PartialPooling` each pooled SSM parameter gets
+one value per participant, drawn from a population distribution fitted in the
+same model.  Every block is non-centred: a participant's value is a function of
+the population nodes and a standard-normal offset (math doc §3.2).
+
+- ``v`` (the ordering anchor) is ordered per participant by construction:
+  ``v(n, 0) = v_mu + v_sigma * eps`` and each later regime adds a positive gap
+  (subtracts it, for a descending order) drawn from the gap's own population.
+
+The per-participant values are exposed as ``pm.Deterministic`` nodes named
+after the parameter (``v``), so the posterior holds them under the same names
+as under no pooling.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import bambi as bmb
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
+
+if TYPE_CHECKING:
+    from .specs import GapDistribution, PartialPooling
+
+#: Parameters that can be pooled, with their link's support.  A pooled
+#: parameter's bounds must be exactly this support: the link maps the real
+#: line onto it, so narrower bounds (e.g. a LAN's training range) would be
+#: silently exceeded.
+POOLABLE_SUPPORT: dict[str, tuple[float, float]] = {
+    "v": (-np.inf, np.inf),
+}
+
+#: Starting value of every spread between participants (the prototype's
+#: lesson against a degenerate mode with a runaway spread; math doc §6).
+INIT_SPREAD = 0.1
+
+_HALF_NORMAL_MEAN = float(np.sqrt(2.0 / np.pi))
+# Gauss-Hermite rule for the population mean of a softplus-normal increment.
+_GH_NODES, _GH_WEIGHTS = np.polynomial.hermite.hermgauss(40)
+
+
+def _normal(mu: float, sigma: float) -> dict[str, Any]:
+    return {"name": "Normal", "mu": mu, "sigma": sigma}
+
+
+def _half_normal(sigma: float) -> dict[str, Any]:
+    return {"name": "HalfNormal", "sigma": sigma}
+
+
+# Default priors (math doc §3.2), on the link scale.
+_DEFAULT_PRIORS: dict[str, dict[str, Any]] = {
+    "v_mu": _normal(0.0, 2.0),
+    "v_sigma": _half_normal(0.4),
+}
+
+# Priors of a positive increment's population, per distribution: v's gap
+# (typically about 1.5).
+_INCREMENT_PRIORS: dict[str, dict[str, dict[str, dict[str, Any]]]] = {
+    "lognormal": {
+        "v_gap": {"mu": _normal(0.0, 1.0), "sigma": _half_normal(0.4)},
+    },
+    # softplus(x) is about exp(x) for small x and about x for large x; the
+    # location prior puts the median gap where the log-normal's is (1).
+    "softplus": {
+        "v_gap": {"mu": _normal(0.541, 1.0), "sigma": _half_normal(0.6)},
+    },
+    # A half-normal increment has a scale only: its mean is sigma * sqrt(2/pi).
+    "halfnormal": {
+        "v_gap": {"sigma": _half_normal(2.0)},
+    },
+}
+
+
+def increment_node_names(prefix: str, gap: GapDistribution) -> list[str]:
+    """Return the population nodes of a positive increment ``prefix``."""
+    return [f"{prefix}_{part}" for part in _INCREMENT_PRIORS[gap][prefix]]
+
+
+def population_node_names(
+    pooled: tuple[str, ...], switching: list[str], gap: GapDistribution
+) -> list[str]:
+    """Return the names of the population nodes a pooling spec creates.
+
+    These are the nodes ``PartialPooling.priors`` may set.
+    """
+    names: list[str] = []
+    for name in pooled:
+        names += [f"{name}_mu", f"{name}_sigma"]
+        if name == "v":
+            names += increment_node_names("v_gap", gap)
+    return names
+
+
+def softplus_normal_mean(mu, sigma):
+    """Return ``E[softplus(mu + sigma * eps)]`` for ``eps ~ N(0, 1)``.
+
+    By Gauss-Hermite quadrature (40 nodes), on tensors or arrays.
+    """
+    x = mu + np.sqrt(2.0) * sigma * _GH_NODES
+    return pt.sum(_GH_WEIGHTS * pt.softplus(x), axis=-1) / np.sqrt(np.pi)
+
+
+@dataclass
+class PooledBuilder:
+    """Create the population nodes and person-level values of pooled parameters.
+
+    Parameters
+    ----------
+    spec
+        The partial-pooling spec.
+    n_participants, K
+        The panel's number of participants and of regimes.
+    switching
+        The switching parameters.
+    direction
+        The anchor's order, ``"asc"`` or ``"desc"``.
+    """
+
+    spec: PartialPooling
+    n_participants: int
+    K: int
+    switching: list[str]
+    direction: str = "asc"
+    #: Names of the free variables whose starting value nutpie should jitter:
+    #: the offsets, the population mean of v and of v's gap (math doc §3.2).
+    jitter_names: list[str] = field(default_factory=list)
+
+    # ------------------------------------------------------------------
+    # Nodes
+    # ------------------------------------------------------------------
+
+    def _prior(self, node: str, default: dict[str, Any]) -> dict[str, Any] | bmb.Prior:
+        return self.spec.priors.get(node, default)
+
+    def _node(self, node: str, default: dict[str, Any], shape=None, initval=None):
+        """Create a population node from its (possibly user-set) prior."""
+        prior = self._prior(node, default)
+        if isinstance(prior, bmb.Prior):
+            if prior.dist is not None:
+                raise NotImplementedError(
+                    f"The prior for {node!r} has bounds or a custom `dist`, which "
+                    "RSSSM does not support."
+                )
+            dist_name, args = prior.name, dict(prior.args)
+        else:
+            args = dict(prior)
+            dist_name = args.pop("name")
+        extra: dict[str, Any] = {}
+        if shape is not None:
+            extra["shape"] = shape
+        if initval is not None:
+            extra["initval"] = initval
+        return getattr(pm, dist_name)(node, **args, **extra)
+
+    def _spread(self, node: str, default: dict[str, Any], shape=None):
+        init = INIT_SPREAD if shape is None else np.full(shape, INIT_SPREAD)
+        return self._node(node, default, shape=shape, initval=init)
+
+    def _offset(self, node: str, shape, half: bool = False):
+        self.jitter_names.append(node)
+        if half:
+            return pm.HalfNormal(node, sigma=1.0, shape=shape)
+        return pm.Normal(node, mu=0.0, sigma=1.0, shape=shape)
+
+    def _increment(self, prefix: str, offset_shape, pop_shape=None, jitter_mu=False):
+        """Return a positive increment per participant and its population mean."""
+        gap = self.spec.gap
+        priors = _INCREMENT_PRIORS[gap][prefix]
+        if gap == "halfnormal":
+            sigma = self._spread(f"{prefix}_sigma", priors["sigma"], pop_shape)
+            eps = self._offset(f"{prefix}_offset", offset_shape, half=True)
+            return sigma * eps, sigma * _HALF_NORMAL_MEAN
+        mu = self._node(f"{prefix}_mu", priors["mu"], shape=pop_shape)
+        if jitter_mu:
+            self.jitter_names.append(f"{prefix}_mu")
+        sigma = self._spread(f"{prefix}_sigma", priors["sigma"], pop_shape)
+        eps = self._offset(f"{prefix}_offset", offset_shape)
+        x = mu + sigma * eps
+        if gap == "lognormal":
+            return pt.exp(x), pt.exp(mu + 0.5 * sigma**2)
+        # softplus-normal: the mean has no closed form.
+        mean = softplus_normal_mean(pt.shape_padright(mu), pt.shape_padright(sigma))
+        return pt.softplus(x), mean
+
+    # ------------------------------------------------------------------
+    # Parameters
+    # ------------------------------------------------------------------
+
+    def make(self, name: str) -> tuple[pt.TensorVariable, bool]:
+        """Create pooled parameter ``name``; return (value, has_regime)."""
+        if name == "v":
+            return self._make_v(), True
+        raise NotImplementedError(f"{name!r} cannot be pooled.")
+
+    def _make_v(self) -> pt.TensorVariable:
+        """Return v (N, K), each participant ordered by construction."""
+        N, K = self.n_participants, self.K
+        mu = self._node("v_mu", _DEFAULT_PRIORS["v_mu"])
+        self.jitter_names.append("v_mu")
+        sigma = self._spread("v_sigma", _DEFAULT_PRIORS["v_sigma"])
+        eps = self._offset("v_offset", (N,))
+        base = mu + sigma * eps  # (N,)
+        gaps, gap_means = self._increment(
+            "v_gap", (N, K - 1), pop_shape=(K - 1,), jitter_mu=True
+        )
+        sign = 1.0 if self.direction == "asc" else -1.0
+        steps = pt.concatenate([base[:, None], sign * gaps], axis=1)  # (N, K)
+        v = pm.Deterministic("v", pt.cumsum(steps, axis=1))
+        # Per-regime population means: v_mu, then the gaps' population means
+        # added (subtracted, descending) in turn.
+        mean_steps = pt.concatenate([pt.atleast_1d(mu), sign * gap_means])
+        pm.Deterministic("v_regime_mean", pt.cumsum(mean_steps))
+        return v

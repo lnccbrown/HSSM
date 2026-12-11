@@ -18,6 +18,7 @@ helpers) and overrides ``__init__``, ``sample``, the ``pymc_model`` property,
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -34,13 +35,15 @@ from ..modelconfig import get_default_model_config
 from ..param.utils import _clamp_default_initval_to_bounds
 from ..plotting import theme
 from .config import RSSSMConfig
-from .likelihoods.builder import make_hmm_logp_op
+from .hierarchy import PooledBuilder
+from .likelihoods.builder import PoolingMode, make_hmm_logp_op
 from .likelihoods.emissions import resolve_emission_dist
 from .ordering import resolve_anchor
 from .specs import (
     DirichletInitialDistribution,
     FixedInitialDistribution,
     NoPooling,
+    PartialPooling,
     StationaryInitialDistribution,
     StickyDirichlet,
     UniformInitialDistribution,
@@ -66,6 +69,9 @@ _logger = logging.getLogger("hssm")
 # fine and then dies at gradient time with "pullback not implemented for
 # BlackBoxOp", i.e. only once the user calls `sample()`.
 _DIFFERENTIABLE_KINDS: tuple[str, ...] = ("analytical", "approx_differentiable")
+
+#: The NUTS implementations ``RSSSM.sample`` can run.
+NutsSampler = Literal["blackjax", "numpyro", "nutpie", "pymc"]
 
 
 def _bounds_based_prior(bounds: tuple[float, float] | None) -> dict[str, Any]:
@@ -812,6 +818,9 @@ class RSSSM(HSSMBase):
         K = self.K
         N = self.n_participants
         is_no_pooling = isinstance(cfg.pooling, NoPooling)
+        pooled: tuple[str, ...] = ()
+        if isinstance(cfg.pooling, PartialPooling):
+            pooled = cfg.pooling.params
 
         anchor = resolve_anchor(cfg.ordering, self.switching_params)
 
@@ -830,11 +839,25 @@ class RSSSM(HSSMBase):
             # --- initial distribution pi0 (K,) ---
             log_pi0 = self._make_log_pi0(cfg.initial_distribution, K, log_P)
 
-            # --- SSM parameters (switching / shared / fixed) ---
+            # --- SSM parameters (switching / shared / fixed / pooled) ---
             param_values: dict[str, pt.TensorVariable] = {}
             regime_params: set[str] = set()
+            pooled_builder = None
+            if pooled:
+                pooled_builder = PooledBuilder(
+                    spec=cast("PartialPooling", cfg.pooling),
+                    n_participants=N,
+                    K=K,
+                    switching=self.switching_params,
+                    direction=anchor.direction if anchor is not None else "asc",
+                )
             for name in self.list_params or []:
-                val, has_regime = self._make_param(name, anchor, is_no_pooling, N, K)
+                if pooled_builder is not None and name in pooled:
+                    val, has_regime = pooled_builder.make(name)
+                else:
+                    val, has_regime = self._make_param(
+                        name, anchor, is_no_pooling, N, K
+                    )
                 param_values[name] = val
                 if has_regime:
                     regime_params.add(name)
@@ -843,10 +866,19 @@ class RSSSM(HSSMBase):
             # per-trial-logp path (Section 5.5/5.6) can recompile the *same*
             # emission to a NumPy callable.
             self._regime_params = set(regime_params)
+            self._person_params = frozenset(pooled)
             self._anchor = anchor
+            # The free variables nutpie jitters at the start (offsets and the
+            # population means of v and its gap); the spreads start at 0.1.
+            self._jitter_names = (
+                list(pooled_builder.jitter_names) if pooled_builder else []
+            )
 
             # --- L3 builder: emission + forward + Potential ---
-            pooling_mode: Literal["full", "none"] = "none" if is_no_pooling else "full"
+            pooling_mode: PoolingMode = (
+                "partial" if pooled else "none" if is_no_pooling else "full"
+            )
+            self._pooling_mode = pooling_mode
             builder = make_hmm_logp_op(
                 dist_class=self._emission_dist,
                 data_padded=self._data_padded,
@@ -857,6 +889,7 @@ class RSSSM(HSSMBase):
                 regime_params=regime_params,
                 pooling=pooling_mode,
                 broadcast_params=self._broadcast_params,
+                person_params=self._person_params,
             )
             builder(param_values, log_P, log_pi0)
 
@@ -1176,7 +1209,11 @@ class RSSSM(HSSMBase):
         """
         anchor = getattr(self, "_anchor", None)
         shared = [p for p in self.list_params or [] if p not in self.switching_params]
-        pooling = "none" if isinstance(self.model_config.pooling, NoPooling) else "full"
+        spec = self.model_config.pooling
+        if isinstance(spec, PartialPooling):
+            pooling = f"partial ({', '.join(spec.params)}; {spec.gap} increments)"
+        else:
+            pooling = "none" if isinstance(spec, NoPooling) else "full"
         output = [
             "Regime-Switching Sequential Sampling Model",
             f"Model: {self.model_name}\n",
@@ -1219,7 +1256,7 @@ class RSSSM(HSSMBase):
         draws: int = 1000,
         tune: int = 1000,
         chains: int = 4,
-        nuts_sampler: Literal["blackjax", "numpyro", "nutpie", "pymc"] = "numpyro",
+        nuts_sampler: NutsSampler | None = None,
         include_log_likelihood: bool = False,
         *,
         sampler: Any = None,
@@ -1227,10 +1264,18 @@ class RSSSM(HSSMBase):
     ) -> DataTree:
         """Sample the model via ``pm.sample`` on the directly-built graph.
 
-        Defaults to ``nuts_sampler="numpyro"`` (decision 10.1.10): the forward
+        The default sampler depends on the model.  Under full and no pooling it
+        is ``nuts_sampler="numpyro"`` (decision 10.1.10): the forward
         ``pytensor.scan`` JIT-compiles to ``jax.lax.scan`` under numpyro, which
         is dramatically faster than the PyMC NUTS default on the batched
-        recursion.  All other ``pm.sample`` kwargs pass through.
+        recursion.  Under :class:`~hssm.hmm.specs.PartialPooling` it is
+        ``nuts_sampler="nutpie"`` (``pip install hssm[nutpie]``): in the
+        prototype numpyro stalled on the hierarchy's funnels at 20
+        participants, while nutpie converged up to 100 (math doc §6).  There
+        only the offsets and the population means of ``v`` and of its gaps get
+        nutpie's starting jitter; every spread between participants starts at
+        0.1.  Another sampler can be passed explicitly, with a warning.  All
+        other ``pm.sample`` kwargs pass through.
 
         Note
         ----
@@ -1245,6 +1290,11 @@ class RSSSM(HSSMBase):
 
         Parameters
         ----------
+        nuts_sampler
+            The NUTS implementation: ``"numpyro"``, ``"nutpie"``, ``"pymc"`` or
+            ``"blackjax"``.  ``None`` (the default) picks ``"nutpie"`` under
+            partial pooling, where it raises ``ImportError`` if nutpie is not
+            installed, and ``"numpyro"`` otherwise.
         sampler
             Not supported; present only so that ``sampler="numpyro"`` raises a
             clear ``TypeError`` pointing at ``nuts_sampler=`` instead of
@@ -1272,6 +1322,14 @@ class RSSSM(HSSMBase):
                 "directly rather than `bambi.Model.fit`. Select the NUTS backend "
                 f"with `nuts_sampler={sampler!r}` instead."
             )
+        sampler_name = self._resolve_nuts_sampler(nuts_sampler)
+        if sampler_name == "nutpie" and self._jitter_names:
+            compile_kwargs = dict(kwargs.pop("compile_kwargs", None) or {})
+            compile_kwargs.setdefault(
+                "jitter_rvs",
+                {self._pymc_model_obj[name] for name in self._jitter_names},
+            )
+            kwargs["compile_kwargs"] = compile_kwargs
         if self._inference_obj is not None:
             _logger.warning(
                 "The model has already been sampled. Overwriting the previous "
@@ -1283,12 +1341,45 @@ class RSSSM(HSSMBase):
                 draws=draws,
                 tune=tune,
                 chains=chains,
-                nuts_sampler=nuts_sampler,
+                nuts_sampler=sampler_name,
                 **kwargs,
             )
         if include_log_likelihood:
             self.compute_log_likelihood(self._inference_obj)
         return self._inference_obj
+
+    def _is_hierarchical(self) -> bool:
+        """Return whether the model pools any parameter across participants."""
+        return isinstance(self.model_config.pooling, PartialPooling)
+
+    def _resolve_nuts_sampler(self, requested: NutsSampler | None) -> NutsSampler:
+        """Return the NUTS implementation ``sample`` runs.
+
+        ``None`` gives nutpie under partial pooling (raising ``ImportError``
+        when it is missing) and numpyro otherwise.  An explicit sampler other
+        than nutpie under partial pooling runs with a warning.
+        """
+        hierarchical = self._is_hierarchical()
+        if requested is None:
+            if not hierarchical:
+                return "numpyro"
+            if importlib.util.find_spec("nutpie") is None:
+                raise ImportError(
+                    "Partial pooling samples with nutpie by default, and nutpie "
+                    "is not installed. Install it with `pip install "
+                    "'hssm[nutpie]'`, or pass `nuts_sampler=` explicitly to use "
+                    "another sampler."
+                )
+            return "nutpie"
+        if hierarchical and requested != "nutpie":
+            _logger.warning(
+                "Sampling a partially pooled RSSSM with nuts_sampler=%r. Its "
+                "default is nutpie: in the prototype numpyro stalled on the "
+                "hierarchy's funnels at 20 participants, while nutpie converged "
+                "(design doc, math §6). Check the convergence diagnostics.",
+                requested,
+            )
+        return requested
 
     def graph(self, formatting="plain", name=None, figsize=None, dpi=300, fmt="png"):
         """Render the PyMC model graph via graphviz.
