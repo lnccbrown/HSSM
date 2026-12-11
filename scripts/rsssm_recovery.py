@@ -65,6 +65,10 @@ from typing import Any
 import numpy as np
 
 SWITCHING_PARAMS = ["v", "a"]
+#: The parameters ``--pooled`` can name under ``--pooling partial``.
+POOLABLE = ["v", "a", "z", "t"]
+#: The population blocks ``--zero-spread`` can set to 0, and their fields.
+SPREAD_FIELDS = {"b": "sd_log_a", "d": "sd_shift", "z": "sd_logit_z", "t": "sd_log_t"}
 
 #: Settings that set the simulated data, and their defaults.
 DATA_SETTINGS: dict[str, Any] = {
@@ -74,10 +78,16 @@ DATA_SETTINGS: dict[str, Any] = {
     "stay_logit_sd": None,
     "n_small_gap": None,
     "p_outlier": 0.0,
+    "zero_spread": None,
+    "no_a_shift": False,
 }
 #: Settings that set the fit, and their defaults.
 FIT_SETTINGS: dict[str, Any] = {
     "pooling": "none",
+    "pooled": None,
+    "gap": "lognormal",
+    "switching": SWITCHING_PARAMS,
+    "nuts_sampler": None,
     "chains": 4,
     "draws": 1000,
     "tune": 1000,
@@ -158,18 +168,24 @@ def _versions() -> dict[str, str]:
     return out
 
 
-def _sampler_info(chains: int) -> dict[str, Any]:
-    """Return what decides numpyro's draws besides the seed."""
+def _sampler_info(chains: int, model=None, requested: str | None = None):
+    """Return the sampler and what decides its draws besides the seed."""
     import jax
 
     devices = jax.local_device_count()
     parallel = chains > 1 and devices >= chains
-    return {
-        "nuts_sampler": "numpyro (RSSSM.sample default)",
-        "jax_local_device_count": devices,
-        "chain_method": "parallel" if parallel else "sequential",
-        "jax_enable_x64": bool(jax.config.jax_enable_x64),
-    }
+    name = requested
+    if model is not None:
+        name = model._resolve_nuts_sampler(requested)
+    shown = name or "numpyro"
+    if requested is None:
+        shown += " (RSSSM.sample default)"
+    info: dict[str, Any] = {"nuts_sampler": shown}
+    if (name or "numpyro") == "numpyro":
+        info["jax_local_device_count"] = devices
+        info["chain_method"] = "parallel" if parallel else "sequential"
+    info["jax_enable_x64"] = bool(jax.config.jax_enable_x64)
+    return info
 
 
 def data_hash(data) -> str:
@@ -178,17 +194,34 @@ def data_hash(data) -> str:
     return hashlib.sha256(values.tobytes()).hexdigest()
 
 
-def _nodes(pooling: str, posterior) -> tuple[list[str], list[str]]:
+#: Population nodes of partial pooling (those of the fitted model are judged).
+_POPULATION_NODES = [
+    f"{name}_{part}"
+    for name in ("v", "v_gap", "a", "a_shift", "z", "t")
+    for part in ("mu", "sigma")
+]
+
+
+def _nodes(pooling: str, posterior, pooled=None) -> tuple[list[str], list[str]]:
     """Return the group- and person-level nodes judged under ``pooling``.
 
     Under no pooling the nodes shared by everybody are the transition matrix
     ``P`` and, when it is estimated, the initial distribution ``pi0``; under
-    full pooling every node is shared.
+    full pooling every node is shared. Under partial pooling the pooled
+    parameters are judged per person, and the population nodes and the
+    parameters kept global as group-level nodes. A fixed parameter has no
+    node.
     """
     shared = ["P"] + (["pi0"] if "pi0" in posterior else [])
+    params = [p for p in ("v", "a", "z", "t") if p in posterior]
     if pooling == "none":
-        return shared, ["v", "a", "z", "t"]
-    return ["v", "a", "z", "t", *shared], []
+        return shared, params
+    if pooling == "partial":
+        pooled = list(pooled or [])
+        population = [n for n in _POPULATION_NODES if n in posterior]
+        kept_global = [p for p in params if p not in pooled]
+        return population + kept_global + shared, [p for p in params if p in pooled]
+    return params + shared, []
 
 
 def _chain_regime_probs(model, idata, n_draws: int, seed: int) -> np.ndarray:
@@ -296,6 +329,11 @@ def _population(args: argparse.Namespace):
     stay_sd = getattr(args, "stay_logit_sd", None)
     n_small = getattr(args, "n_small_gap", None)
     if args.population == "identical":
+        if getattr(args, "zero_spread", None) or getattr(args, "no_a_shift", False):
+            raise ValueError(
+                "--population identical already has every spread and a's shift "
+                "at 0; drop --zero-spread and --no-a-shift."
+            )
         if stay_sd is not None or n_small is not None:
             raise ValueError(
                 "--population identical sets every spread to 0 and has no "
@@ -308,6 +346,13 @@ def _population(args: argparse.Namespace):
     }
     if n_small is not None:
         common["n_small_gap"] = n_small
+    for block in getattr(args, "zero_spread", None) or []:
+        common[SPREAD_FIELDS[block]] = 0.0
+    if getattr(args, "no_a_shift", False):
+        if args.population == "mixed-sign":
+            raise ValueError("--no-a-shift contradicts --population mixed-sign.")
+        common["mu_shift"] = 0.0
+        common["sd_shift"] = 0.0
     if args.population == "mixed-sign":
         return RecoveryPopulation.mixed_sign(**common)
     if args.population != "default":
@@ -317,7 +362,21 @@ def _population(args: argparse.Namespace):
 
 def _tag(args: argparse.Namespace, seed: int) -> str:
     """Return a report's name: pooling, population, the non-default settings."""
-    parts = [args.pooling, args.population]
+    pooling = args.pooling
+    if pooling == "partial":
+        pooling += "-" + "".join(args.pooled)
+        if args.gap != FIT_SETTINGS["gap"]:
+            pooling += f"-{args.gap}"
+    parts = [pooling, args.population]
+    if getattr(args, "zero_spread", None):
+        parts.append("zero" + "".join(sorted(args.zero_spread)))
+    if getattr(args, "no_a_shift", False):
+        parts.append("noshift")
+    switching = _switching(args)
+    if switching != SWITCHING_PARAMS:
+        parts.append("sw" + "".join(switching))
+    if getattr(args, "nuts_sampler", None):
+        parts.append(args.nuts_sampler)
     defaults = {**DATA_SETTINGS, **FIT_SETTINGS}
     defaults["stay_logit_sd"] = _DEFAULT_STAY_LOGIT_SD
     for key, short in _TAG_KEYS.items():
@@ -335,7 +394,9 @@ def _judge(model, idata, truth, args, seed) -> tuple[dict, dict, list]:
     t0 = time.time()
     probs = _chain_regime_probs(model, idata, args.regime_draws, seed)
     regime = _regime_recovery(probs, truth, time.time() - t0)
-    group_vars, person_vars = _nodes(args.pooling, idata["posterior"].to_dataset())
+    group_vars, person_vars = _nodes(
+        args.pooling, idata["posterior"].to_dataset(), getattr(args, "pooled", None)
+    )
     report = gate_report(
         idata,
         truth,
@@ -346,32 +407,51 @@ def _judge(model, idata, truth, args, seed) -> tuple[dict, dict, list]:
     return report, regime, probs.round(3).tolist()
 
 
-def _model(data, pooling: str, p_outlier: float):
+def _pooling(args: argparse.Namespace) -> Any:
+    """Return the ``pooling`` argument of RSSSM for the run's settings."""
+    if args.pooling != "partial":
+        return args.pooling
+    from hssm.hmm import PartialPooling
+
+    return PartialPooling(
+        params=tuple(args.pooled), gap=getattr(args, "gap", None) or "lognormal"
+    )
+
+
+def _switching(args: argparse.Namespace) -> list[str]:
+    return list(getattr(args, "switching", None) or SWITCHING_PARAMS)
+
+
+def _model(data, args: argparse.Namespace):
     """Return the fitted model; lapses get RSSSM's fixed ``p_outlier`` mixture."""
     from hssm import RSSSM
 
     extra: dict[str, Any] = {}
-    if p_outlier > 0:
-        extra["p_outlier"] = [p_outlier] * 2  # fixed, the same in both regimes
+    if args.p_outlier > 0:
+        extra["p_outlier"] = [args.p_outlier] * 2  # fixed, the same in both regimes
     return RSSSM(
         data=data,
         model="ddm",
         K=2,
-        switching_params=SWITCHING_PARAMS,
-        pooling=pooling,
+        switching_params=_switching(args),
+        pooling=_pooling(args),
         **extra,
     )
 
 
 def _model_info(args: argparse.Namespace) -> dict[str, Any]:
-    return {
+    info = {
         "model": "ddm",
         "K": 2,
-        "switching_params": SWITCHING_PARAMS,
+        "switching_params": _switching(args),
         "pooling": args.pooling,
         "p_outlier": [args.p_outlier] * 2 if args.p_outlier > 0 else None,
         "priors": "RSSSM defaults",
     }
+    if args.pooling == "partial":
+        info["pooled"] = list(args.pooled)
+        info["gap"] = args.gap
+    return info
 
 
 def recompute(paths: list[Path], out_dir: Path) -> list[Path]:
@@ -422,7 +502,7 @@ def recompute(paths: list[Path], out_dir: Path) -> list[Path]:
         args = argparse.Namespace(**out["settings"])
         args.regime_draws = getattr(args, "regime_draws", 200)
         idata = xr.open_datatree(path.parent / f"{out['tag']}.nc")
-        model = _model(data, args.pooling, args.p_outlier)
+        model = _model(data, args)
         report, regime, probs = _judge(model, idata, truth, args, out["seed"])
         out.update(report=report, regime_recovery=regime, regime_probs=probs)
         out["status"] = "recomputed"
@@ -453,15 +533,19 @@ def run_seed(args: argparse.Namespace, seed: int) -> Path:
     print(f"[{tag}] N={args.n_participants} T={args.n_trials}", flush=True)
 
     t0 = time.time()
-    model = _model(data, args.pooling, args.p_outlier)
+    model = _model(data, args)
     seconds_build = time.time() - t0
     t0 = time.time()
+    sampler_kwargs: dict[str, Any] = {}
+    if getattr(args, "nuts_sampler", None):
+        sampler_kwargs["nuts_sampler"] = args.nuts_sampler
     idata = model.sample(
         draws=args.draws,
         tune=args.tune,
         chains=args.chains,
         random_seed=args.sampler_seed_offset + seed,
         progressbar=False,
+        **sampler_kwargs,
     )
     minutes_sample = (time.time() - t0) / 60
     print(f"[{tag}] sampled in {minutes_sample:.1f} min (with compile)", flush=True)
@@ -477,7 +561,9 @@ def run_seed(args: argparse.Namespace, seed: int) -> Path:
             k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()
         },
         "model": _model_info(args),
-        "sampler": _sampler_info(args.chains),
+        "sampler": _sampler_info(
+            args.chains, model, getattr(args, "nuts_sampler", None)
+        ),
         "versions": _versions(),
         "data_sha256": data_hash(data),
         "seconds_build": round(seconds_build, 1),
@@ -817,7 +903,46 @@ def main(argv: list[str] | None = None) -> int:
     """Parse the arguments, then run the seeds, recompute or summarise reports."""
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
-    ap.add_argument("--pooling", choices=["none", "full"], default="none")
+    ap.add_argument("--pooling", choices=["none", "full", "partial"], default="none")
+    ap.add_argument(
+        "--pooled",
+        nargs="+",
+        choices=POOLABLE,
+        default=None,
+        help="With --pooling partial: the pooled parameters (PartialPooling.params).",
+    )
+    ap.add_argument(
+        "--gap",
+        choices=["lognormal", "halfnormal", "softplus"],
+        default=FIT_SETTINGS["gap"],
+        help="With --pooling partial: the distribution of v's gaps and a's shift.",
+    )
+    ap.add_argument(
+        "--switching",
+        nargs="+",
+        choices=POOLABLE,
+        default=SWITCHING_PARAMS,
+        help="The switching parameters (default v a).",
+    )
+    ap.add_argument(
+        "--nuts-sampler",
+        choices=["numpyro", "nutpie", "pymc", "blackjax"],
+        default=None,
+        help="The NUTS implementation (default: RSSSM.sample's own).",
+    )
+    ap.add_argument(
+        "--zero-spread",
+        nargs="+",
+        choices=list(SPREAD_FIELDS),
+        default=None,
+        help="Population blocks whose spread between people is 0: b (log a's "
+        "baseline), d (a's shift), z, t.",
+    )
+    ap.add_argument(
+        "--no-a-shift",
+        action="store_true",
+        help="a the same in both regimes (a's shift mean and spread 0).",
+    )
     ap.add_argument(
         "--population",
         choices=["default", "identical", "mixed-sign"],
@@ -903,6 +1028,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.baseline and not args.summarize:
         ap.error("--baseline needs --summarize.")
+    if (args.pooling == "partial") != bool(args.pooled):
+        ap.error("--pooling partial and --pooled go together.")
 
     if args.recompute:
         recompute(args.recompute, args.out)

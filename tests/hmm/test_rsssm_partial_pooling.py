@@ -1,0 +1,453 @@
+"""Partial (hierarchical) pooling of RSSSM parameters (design doc §11).
+
+Fast tests: the spec, the population nodes and their shapes, each participant's
+order, parity with full and no pooling at matched values (on the
+``hmm_loglik`` Potential, rtol 1e-12), the post-hoc functions, the default
+sampler, and every ``NotImplementedError`` of the design's §11.2.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
+import pytest
+import xarray as xr
+
+import hssm
+from hssm.hmm import hierarchy
+from hssm.hmm.specs import (
+    FullPooling,
+    NoOrdering,
+    OrderByParam,
+    PartialPooling,
+    resolve_pooling,
+)
+
+from .conftest import eval_at_point, make_panel
+
+pytestmark = pytest.mark.usefixtures("pin_float64")
+
+N_PEOPLE, T_EACH = 3, 25
+P_FIXED = np.array([[0.9, 0.1], [0.2, 0.8]])
+
+
+@pytest.fixture(scope="module")
+def panel():
+    """Three participants of DDM data."""
+    return make_panel(N_PEOPLE, T_EACH, seed=3)
+
+
+def _model(data, K=2, switching=("v", "a"), pooling=None, **kwargs):
+    return hssm.RSSSM(
+        data=data,
+        model="ddm",
+        K=K,
+        switching_params=list(switching),
+        pooling=pooling if pooling is not None else PartialPooling(params=("v",)),
+        **kwargs,
+    )
+
+
+def _point(model, values):
+    """Return a value-variable point from constrained values per free RV.
+
+    Each value is mapped through its RV's transform, so that a point can be
+    set in the constrained space (e.g. ``v`` itself for an ordered ``v``).
+    """
+    pymc_model = model.pymc_model
+    point = {}
+    for rv in pymc_model.free_RVs:
+        value_var = pymc_model.rvs_to_values[rv]
+        transform = pymc_model.rvs_to_transforms.get(rv)
+        x = np.asarray(values[rv.name], dtype="float64")
+        if transform is not None:
+            x = transform.forward(pt.as_tensor(x), *rv.owner.inputs).eval()
+        point[value_var.name] = np.asarray(x, dtype="float64")
+    return point
+
+
+def _hmm_loglik(model, values):
+    pymc_model = model.pymc_model
+    (potential,) = pymc_model.potentials
+    return float(eval_at_point(model, potential, _point(model, values)))
+
+
+def _pooled_values(model, *, v_mu, v_gap, v_offset=None, gap_offset=None, **rest):
+    """Constrained values of a pooled-v model with the gap given as a gap."""
+    N, K = model.n_participants, model.K
+    values = {
+        "v_mu": v_mu,
+        "v_sigma": 0.5,
+        "v_offset": np.zeros(N) if v_offset is None else v_offset,
+        "v_gap_mu": np.log(np.full(K - 1, v_gap)),
+        "v_gap_sigma": np.full(K - 1, 0.3),
+        "v_gap_offset": (np.zeros((N, K - 1)) if gap_offset is None else gap_offset),
+    }
+    values.update(rest)
+    return values
+
+
+# ---------------------------------------------------------------------------
+# The spec
+# ---------------------------------------------------------------------------
+
+
+def test_partial_pooling_spec_normalises_and_checks():
+    """`PartialPooling` takes one name or a sequence, and checks its options."""
+    assert PartialPooling(params="v").params == ("v",)
+    assert PartialPooling(params=["v"]).params == ("v",)
+    with pytest.raises(ValueError, match="at least one"):
+        PartialPooling(params=())
+    with pytest.raises(ValueError, match="repeats"):
+        PartialPooling(params=("v", "v"))
+    with pytest.raises(ValueError, match="gap distribution"):
+        PartialPooling(params=("v",), gap="gamma")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="shift_direction"):
+        PartialPooling(params=("v",), shift_direction="up")  # type: ignore[arg-type]
+
+
+def test_resolve_pooling_takes_the_spec_and_has_no_partial_shorthand():
+    """A spec passes through; the string "partial" points at the spec."""
+    spec = PartialPooling(params=("v",))
+    assert resolve_pooling(spec) is spec
+    with pytest.raises(ValueError, match=r"PartialPooling\(params="):
+        resolve_pooling("partial")
+
+
+# ---------------------------------------------------------------------------
+# The graph
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("K", [2, 3])
+def test_pooled_v_nodes_and_shapes(panel, K):
+    """Pooled v has its population nodes, offsets and (N, K) deterministic."""
+    model = _model(panel, K=K, switching=("v",))
+    names = {rv.name: rv for rv in model.pymc_model.free_RVs}
+    N = N_PEOPLE
+    expected = {
+        "v_mu": (),
+        "v_sigma": (),
+        "v_offset": (N,),
+        "v_gap_mu": (K - 1,),
+        "v_gap_sigma": (K - 1,),
+        "v_gap_offset": (N, K - 1),
+    }
+    for name, shape in expected.items():
+        assert tuple(names[name].shape.eval()) == shape, name
+    assert "v" not in names  # a deterministic of the nodes above
+    point = model.pymc_model.initial_point()
+    v = eval_at_point(model, model.pymc_model["v"], point)
+    assert v.shape == (N, K)
+    means = eval_at_point(model, model.pymc_model["v_regime_mean"], point)
+    assert means.shape == (K,)
+    assert model._person_params == frozenset({"v"})
+    assert model._regime_params >= {"v"}
+    assert "partial (v; lognormal increments)" in repr(model)
+
+
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+@pytest.mark.parametrize("gap", ["lognormal", "halfnormal", "softplus"])
+def test_each_participant_is_ordered(panel, direction, gap):
+    """Every participant's v is ordered, whatever the offsets."""
+    model = _model(
+        panel,
+        K=3,
+        switching=("v",),
+        pooling=PartialPooling(params=("v",), gap=gap),
+        ordering=OrderByParam("v", direction=direction),
+    )
+    rng = np.random.default_rng(0)
+    point = model.pymc_model.initial_point()
+    for name in ("v_offset", "v_gap_offset", "v_mu"):
+        if name in point:
+            point[name] = rng.normal(0.0, 2.0, size=np.shape(point[name]))
+    if "v_gap_offset_log__" in point:  # half-normal offsets
+        shape = np.shape(point["v_gap_offset_log__"])
+        point["v_gap_offset_log__"] = rng.normal(0.0, 2.0, size=shape)
+    v = eval_at_point(model, model.pymc_model["v"], point)
+    steps = np.diff(v, axis=1)
+    assert np.all(steps > 0) if direction == "asc" else np.all(steps < 0)
+
+
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+def test_zero_offsets_match_full_pooling(panel, direction):
+    """Everyone at the population values is the full-pooling model."""
+    ordering = OrderByParam("v", direction=direction)
+    pooled = _model(panel, ordering=ordering)
+    full = _model(panel, pooling=FullPooling(), ordering=ordering)
+    sign = 1.0 if direction == "asc" else -1.0
+    v_mu, gap = 0.4, 1.3
+    shared = {"a": np.array([0.9, 1.2]), "z": 0.45, "t": 0.2, "P": P_FIXED}
+    got = _hmm_loglik(pooled, _pooled_values(pooled, v_mu=v_mu, v_gap=gap, **shared))
+    v = np.array([v_mu, v_mu + sign * gap])
+    full_values = dict(shared)
+    if direction == "asc":
+        full_values["v"] = v
+    else:  # the descending anchor is the negated ascending `v_ordered`
+        full_values["v_ordered"] = -v
+    want = _hmm_loglik(full, full_values)
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+def test_offsets_match_no_pooling_at_the_same_person_values(panel):
+    """Pooled v is the no-pooling emission at the same per-person v."""
+    pooled = _model(panel)
+    none = _model(panel, pooling="none")
+    rng = np.random.default_rng(1)
+    v_offset = rng.normal(size=N_PEOPLE)
+    gap_offset = rng.normal(size=(N_PEOPLE, 1))
+    a, z, t = np.array([0.9, 1.2]), 0.45, 0.2
+    values = _pooled_values(
+        pooled,
+        v_mu=0.2,
+        v_gap=1.1,
+        v_offset=v_offset,
+        gap_offset=gap_offset,
+        a=a,
+        z=z,
+        t=t,
+        P=P_FIXED,
+    )
+    got = _hmm_loglik(pooled, values)
+    v = eval_at_point(pooled, pooled.pymc_model["v"], _point(pooled, values))
+    want = _hmm_loglik(
+        none,
+        {
+            "v": v,
+            "a": np.tile(a, (N_PEOPLE, 1)),
+            "z": np.full(N_PEOPLE, z),
+            "t": np.full(N_PEOPLE, t),
+            "P": P_FIXED,
+        },
+    )
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+@pytest.mark.parametrize("gap", ["lognormal", "halfnormal", "softplus"])
+def test_regime_means_are_the_gaps_population_means(panel, gap):
+    """`v_regime_mean` adds each gap's population mean in turn."""
+    model = _model(
+        panel, K=3, switching=("v",), pooling=PartialPooling(params=("v",), gap=gap)
+    )
+    point = model.pymc_model.initial_point()
+    rng = np.random.default_rng(2)
+    if "v_gap_mu" in point:
+        point["v_gap_mu"] = np.array([0.2, -0.4])
+    point["v_gap_sigma_log__"] = np.log([0.3, 0.7])
+    point["v_mu"] = np.array(0.25)
+    means = eval_at_point(model, model.pymc_model["v_regime_mean"], point)
+    # Monte Carlo of the gaps' population distributions.
+    eps = rng.normal(size=(400_000, 2))
+    sigma = np.array([0.3, 0.7])
+    if gap == "lognormal":
+        draws = np.exp(np.array([0.2, -0.4]) + sigma * eps)
+    elif gap == "softplus":
+        draws = np.logaddexp(0.0, np.array([0.2, -0.4]) + sigma * eps)
+    else:
+        draws = sigma * np.abs(eps)
+    want = 0.25 + np.concatenate([[0.0], np.cumsum(draws.mean(axis=0))])
+    np.testing.assert_allclose(means, want, rtol=5e-3)
+
+
+def test_softplus_normal_mean_quadrature():
+    """The Gauss-Hermite mean of a softplus-normal matches Monte Carlo."""
+    got = hierarchy.softplus_normal_mean(np.array([[0.3]]), np.array([[0.8]])).eval()
+    eps = np.random.default_rng(3).normal(size=2_000_000)
+    np.testing.assert_allclose(got, np.logaddexp(0, 0.3 + 0.8 * eps).mean(), rtol=2e-3)
+
+
+def test_population_priors_default_and_override(panel):
+    """Population priors default to math §3.2's, and `priors=` overrides them."""
+    model = _model(
+        panel,
+        pooling=PartialPooling(
+            params=("v",), priors={"v_sigma": {"name": "HalfNormal", "sigma": 1.5}}
+        ),
+    )
+    sigma_rv = model.pymc_model["v_sigma"]
+    assert float(sigma_rv.owner.inputs[-1].eval()) == pytest.approx(1.5)
+    mu_rv = model.pymc_model["v_mu"]
+    assert float(mu_rv.owner.inputs[-1].eval()) == pytest.approx(2.0)  # N(0, 2)
+    with pytest.raises(ValueError, match=r"does not have.*v_gap_mu"):
+        _model(panel, pooling=PartialPooling(params=("v",), priors={"z_mu": {}}))
+
+
+def test_spreads_start_small_and_offsets_are_jittered(panel):
+    """Spreads start at 0.1; offsets and the means of v and its gap get jitter."""
+    model = _model(panel)
+    point = model.pymc_model.initial_point()
+    assert np.exp(point["v_sigma_log__"]) == pytest.approx(hierarchy.INIT_SPREAD)
+    assert np.allclose(np.exp(point["v_gap_sigma_log__"]), hierarchy.INIT_SPREAD)
+    assert model._jitter_names == ["v_mu", "v_offset", "v_gap_mu", "v_gap_offset"]
+
+
+@pytest.mark.usefixtures("also_compiled_when_slow")
+@pytest.mark.parametrize("gap", ["lognormal", "halfnormal", "softplus"])
+def test_gradient_is_finite_at_the_start(panel, gap):
+    """The log-density's gradient is finite at the starting point."""
+    model = _model(panel, pooling=PartialPooling(params=("v",), gap=gap))
+    grad = model.pymc_model.compile_dlogp()(model.pymc_model.initial_point())
+    assert np.all(np.isfinite(grad))
+
+
+# ---------------------------------------------------------------------------
+# Post-hoc: regime recovery and per-trial log-likelihood
+# ---------------------------------------------------------------------------
+
+
+def _posterior(model, rng, n_chains=2, n_draws=4):
+    """Return a hand-built posterior of a pooled-v model (v per person)."""
+    N, K = model.n_participants, model.K
+    lead = (n_chains, n_draws)
+    v = np.sort(rng.normal(0.5, 0.8, size=lead + (N, K)), axis=-1)
+    data = {
+        "v": (("chain", "draw", "p", "v_dim"), v),
+        "a": (("chain", "draw", "a_dim"), rng.uniform(0.7, 1.1, lead + (K,))),
+        "z": (("chain", "draw"), rng.uniform(0.4, 0.6, lead)),
+        "t": (("chain", "draw"), rng.uniform(0.05, 0.15, lead)),
+        "P": (
+            ("chain", "draw", "P0", "P1"),
+            np.broadcast_to(P_FIXED, lead + (K, K)).copy(),
+        ),
+    }
+    coords = {"chain": np.arange(n_chains), "draw": np.arange(n_draws)}
+    return xr.DataTree.from_dict({"posterior": xr.Dataset(data, coords=coords)})
+
+
+def test_posthoc_matches_no_pooling_at_the_same_values(panel):
+    """Post-hoc functions match no pooling given the same per-person values."""
+    pooled = _model(panel)
+    none = _model(panel, pooling="none")
+    idata = _posterior(pooled, np.random.default_rng(4))
+    post = idata["posterior"].to_dataset()
+    N = N_PEOPLE
+    none_post = xr.Dataset(
+        {
+            "v": post["v"],
+            "a": post["a"].expand_dims(p=N, axis=2),
+            "z": post["z"].expand_dims(p=N, axis=2),
+            "t": post["t"].expand_dims(p=N, axis=2),
+            "P": post["P"],
+        }
+    )
+    none_idata = xr.DataTree.from_dict({"posterior": none_post})
+    got = pooled.compute_log_likelihood(idata)["log_likelihood"]["obs"].values
+    want = none.compute_log_likelihood(none_idata)["log_likelihood"]["obs"].values
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+    reg = pooled.infer_regimes(idata, n_draws=8, seed=1)
+    reg_none = none.infer_regimes(none_idata, n_draws=8, seed=1)
+    np.testing.assert_array_equal(
+        reg["posterior_regimes"]["regimes"].values,
+        reg_none["posterior_regimes"]["regimes"].values,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The sampler
+# ---------------------------------------------------------------------------
+
+
+def test_sampler_defaults(panel, monkeypatch, caplog):
+    """Partial pooling defaults to nutpie (ImportError if missing), else numpyro."""
+    pooled = _model(panel)
+    assert pooled._resolve_nuts_sampler(None) == "nutpie"
+    assert _model(panel, pooling=FullPooling())._resolve_nuts_sampler(None) == (
+        "numpyro"
+    )
+    with caplog.at_level(logging.WARNING, logger="hssm"):
+        assert pooled._resolve_nuts_sampler("numpyro") == "numpyro"
+    assert "default is nutpie" in caplog.text
+    real_find_spec = hssm.hmm.rsssm.importlib.util.find_spec
+    monkeypatch.setattr(
+        hssm.hmm.rsssm.importlib.util,
+        "find_spec",
+        lambda name: None if name == "nutpie" else real_find_spec(name),
+    )
+    with pytest.raises(ImportError, match=r"hssm\[nutpie\]"):
+        pooled._resolve_nuts_sampler(None)
+
+
+def test_sample_passes_nutpie_and_its_jitter(panel, monkeypatch):
+    """`sample` runs nutpie and jitters only the offsets and two means."""
+    pooled = _model(panel)
+    seen = {}
+
+    def fake_sample(**kwargs):
+        seen.update(kwargs)
+        return "idata"
+
+    monkeypatch.setattr(pm, "sample", fake_sample)
+    assert pooled.sample(draws=5, tune=5, chains=1) == "idata"
+    assert seen["nuts_sampler"] == "nutpie"
+    jitter = {rv.name for rv in seen["compile_kwargs"]["jitter_rvs"]}
+    assert jitter == {"v_mu", "v_offset", "v_gap_mu", "v_gap_offset"}
+    # A user's own jitter choice wins.
+    pooled._inference_obj = None
+    pooled.sample(draws=5, tune=5, chains=1, compile_kwargs={"jitter_rvs": set()})
+    assert seen["compile_kwargs"]["jitter_rvs"] == set()
+
+
+# ---------------------------------------------------------------------------
+# What partial pooling does not support (design doc §11.2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "kwargs, error, match",
+    [
+        ({"pooling": PartialPooling(params=("sv",))}, ValueError, "not a parameter"),
+        (
+            {"pooling": PartialPooling(params=("p_outlier",)), "p_outlier": [0.1, 0.1]},
+            NotImplementedError,
+            "never pooled",
+        ),
+        ({"ordering": NoOrdering()}, NotImplementedError, "NoOrdering"),
+        (
+            {"ordering": OrderByParam("a")},
+            NotImplementedError,
+            "anchor other than `v`",
+        ),
+        ({"switching": ("a",)}, NotImplementedError, "`v` in switching_params"),
+        (
+            {"switching": ("v", "p_outlier")},
+            NotImplementedError,
+            "switching .*`p_outlier`",
+        ),
+        (
+            {"loglik_kind": "approx_differentiable"},
+            NotImplementedError,
+            "analytical likelihoods only",
+        ),
+        ({"v": [0.1, 1.0]}, NotImplementedError, "fixed per regime"),
+        ({"v": {"name": "Normal", "mu": 0, "sigma": 1}}, NotImplementedError, "priors"),
+    ],
+)
+def test_unsupported_raises(panel, kwargs, error, match):
+    """Each unsupported combination of §11.2 raises."""
+    kwargs = dict(kwargs)
+    switching = kwargs.pop("switching", ("v", "a"))
+    with pytest.raises(error, match=match):
+        _model(panel, switching=switching, **kwargs)
+
+
+def test_pooled_parameter_cannot_be_fixed(panel):
+    """A pooled parameter cannot also be given a fixed value."""
+    with pytest.raises(ValueError, match="cannot also be fixed"):
+        _model(panel, switching=("v",), pooling=PartialPooling(params=("v",)), v=0.5)
+
+
+def test_not_yet_poolable_parameter_raises(panel):
+    """Naming a parameter that is not yet poolable raises."""
+    with pytest.raises(NotImplementedError, match="cannot be pooled yet"):
+        _model(panel, pooling=PartialPooling(params=("v", "z")))
+
+
+def test_fixed_p_outlier_vector_is_allowed(panel):
+    """A fixed length-K `p_outlier` stays allowed under partial pooling."""
+    model = _model(panel, p_outlier=[0.05, 0.05])
+    assert "p_outlier" in model.list_params
+    assert "p_outlier" not in {rv.name for rv in model.pymc_model.free_RVs}

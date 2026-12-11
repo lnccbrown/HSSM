@@ -27,7 +27,7 @@ vectorised over draws and participants.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import jax
 import numpy as np
@@ -37,7 +37,7 @@ from pytensor.compile.mode import get_default_mode, get_mode
 from pytensor.link.jax.linker import JAXLinker
 from scipy.special import softmax
 
-from .likelihoods.builder import build_log_emission
+from .likelihoods.builder import build_log_emission, person_param_set
 from .likelihoods.forward import forward_filter
 from .rsssm import _is_fixed_scalar
 from .specs import (
@@ -75,19 +75,19 @@ def _compile_emission_fn(model: RSSSM):
     ``(N, T, K)`` per-trial, per-regime emission log-density and ``param_order``
     is the list of SSM parameter names in the order ``fn`` expects them.
     """
-    cfg = model.model_config
     K, N, T = model.K, model.n_participants, model.n_trials
-    is_no_pooling = isinstance(cfg.pooling, NoPooling)
-    pooling_mode: Literal["full", "none"] = "none" if is_no_pooling else "full"
+    pooling_mode = model._pooling_mode
+    person = person_param_set(
+        pooling_mode, model.list_params or [], model._person_params
+    )
 
     inputs: list[pt.TensorVariable] = []
     param_values: dict[str, pt.TensorVariable] = {}
     for name in model.list_params or []:
         is_regime = name in model._regime_params
-        if is_no_pooling:
-            sym = pt.matrix(name) if is_regime else pt.vector(name)
-        else:
-            sym = pt.vector(name) if is_regime else pt.scalar(name)
+        # One axis per participant and one per regime, as the parameter has.
+        ndim = int(name in person) + int(is_regime)
+        sym = pt.tensor(name, shape=(None,) * ndim)
         inputs.append(sym)
         param_values[name] = sym
 
@@ -101,6 +101,7 @@ def _compile_emission_fn(model: RSSSM):
         regime_params=model._regime_params,
         pooling=pooling_mode,
         broadcast_params=model._broadcast_params,
+        person_params=model._person_params,
     )
     # `allow_input_downcast` (PyMC's own convention for compiled model
     # functions): the posterior values fed in are float64, while the graph is
@@ -120,7 +121,8 @@ def _draw_param_value(model: RSSSM, name: str, posterior, chain: int, draw: int)
 
     Inferred parameters are read from the posterior; fixed scalars / fixed-per-
     regime vectors are taken from the config and broadcast to the shape the
-    compiled emission expects under the active pooling mode.
+    compiled emission expects under the active pooling mode.  A pooled
+    parameter is inferred, and read from its per-participant deterministic.
     """
     cfg = model.model_config
     is_no_pooling = isinstance(cfg.pooling, NoPooling)

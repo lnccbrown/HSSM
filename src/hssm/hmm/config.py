@@ -16,11 +16,15 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ..config import BaseModelConfig
+from .hierarchy import POOLABLE_SUPPORT, population_node_names
+from .ordering import resolve_anchor
 from .specs import (
     AutoOrdering,
     FullPooling,
     InitialDistributionSpec,
+    NoOrdering,
     OrderingSpec,
+    PartialPooling,
     PoolingSpec,
     TransitionPriorSpec,
     UniformInitialDistribution,
@@ -176,6 +180,8 @@ class RSSSMConfig(BaseModelConfig):
                     f"Fixed-per-regime value for {name!r} has length {len(spec)}, "
                     f"expected K={self.K}."
                 )
+        if isinstance(self.pooling, PartialPooling):
+            self._validate_partial_pooling(self.pooling)
         # A model in which no parameter differs across regimes is degenerate: the
         # emission is identical in every regime, so the regimes are interchangeable
         # and the transition structure is unidentifiable.  This happens when there
@@ -192,4 +198,95 @@ class RSSSMConfig(BaseModelConfig):
                 "Add at least one parameter to switching_params or supply a "
                 "length-K fixed value to make the regimes distinguishable.",
                 self.K,
+            )
+
+    def _validate_partial_pooling(self, spec: PartialPooling) -> None:
+        """Raise on what partial pooling does not support (design doc §11.2).
+
+        Checked here, where both construction paths meet, so that an
+        unsupported model fails before the data are checked and padded.
+        """
+        list_params = list(self.list_params or [])
+        if self.loglik_kind != "analytical":
+            raise NotImplementedError(
+                "Partial pooling supports analytical likelihoods only, got "
+                f"loglik_kind={self.loglik_kind!r}: approximate (LAN) emissions "
+                "are untested under nutpie, its default sampler (math doc §6)."
+            )
+        for name in spec.params:
+            if name == "p_outlier":
+                raise NotImplementedError(
+                    "`p_outlier` is never pooled across participants (math doc "
+                    "§3.2); under partial pooling pass it as a fixed length-K "
+                    "vector."
+                )
+            if name not in list_params:
+                raise ValueError(
+                    f"PartialPooling.params names {name!r}, which is not a "
+                    f"parameter of model {self.model!r} (list_params={list_params})."
+                )
+            if name not in POOLABLE_SUPPORT:
+                raise NotImplementedError(
+                    f"{name!r} cannot be pooled yet; the poolable parameters are "
+                    f"{list(POOLABLE_SUPPORT)}."
+                )
+            bounds = self.bounds.get(name)
+            support = POOLABLE_SUPPORT[name]
+            if bounds is None or tuple(float(b) for b in bounds) != support:
+                raise NotImplementedError(
+                    f"Pooling {name!r} needs its bounds to be {support}, which its "
+                    f"link maps the real line onto; model {self.model!r} declares "
+                    f"{bounds}."
+                )
+            value = self.param_specs.get(name)
+            if _is_fixed_vector(value):
+                raise NotImplementedError(
+                    f"{name!r} is pooled across participants, so it cannot also be "
+                    f"fixed per regime ({value!r}). Drop it from "
+                    "PartialPooling.params to fix it."
+                )
+            if isinstance(value, (int, float, np.number)) and not isinstance(
+                value, (bool, np.bool_)
+            ):
+                raise ValueError(
+                    f"{name!r} is pooled across participants, so it cannot also be "
+                    f"fixed ({value!r}). Drop it from PartialPooling.params to fix it."
+                )
+            if value is not None:
+                raise NotImplementedError(
+                    f"{name!r} is pooled across participants, so its prior is that "
+                    "of its population nodes. Set them with "
+                    f"PartialPooling(priors={{'{name}_mu': ..., '{name}_sigma': "
+                    "...}) instead of a prior for the parameter itself."
+                )
+        if "p_outlier" in self.switching_params:
+            raise NotImplementedError(
+                "A switching (inferred) `p_outlier` is not supported under "
+                "partial pooling; pass a fixed length-K vector instead."
+            )
+        if isinstance(self.ordering, NoOrdering):
+            raise NotImplementedError(
+                "Partial pooling needs an ordering: each participant's `v` is "
+                "ordered by construction, which keeps the regime labels the same "
+                "for everyone. NoOrdering is not supported."
+            )
+        if "v" not in self.switching_params:
+            raise NotImplementedError(
+                "Partial pooling needs `v` in switching_params: it orders the "
+                "regimes of every participant."
+            )
+        anchor = resolve_anchor(self.ordering, list(self.switching_params))
+        if anchor is None or anchor.name != "v":
+            raise NotImplementedError(
+                "Partial pooling orders the regimes on `v`; an anchor other than "
+                f"`v` ({anchor.name if anchor else None!r}) is not supported."
+            )
+        valid = population_node_names(
+            spec.params, list(self.switching_params), spec.gap
+        )
+        unknown = sorted(set(spec.priors) - set(valid))
+        if unknown:
+            raise ValueError(
+                f"PartialPooling.priors sets {unknown}, which this model does not "
+                f"have; its population nodes are {valid}."
             )

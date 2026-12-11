@@ -16,7 +16,7 @@ the main constructor; :func:`resolve_transition_prior` and
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any, Literal, Union
 
 import bambi as bmb
@@ -261,12 +261,82 @@ class FullPooling:
 class NoPooling:
     """Independent per-participant SSM parameters (``pooling="none"``).
 
-    ``P`` and ``pi0`` remain global.  Partial (hierarchical) pooling is the
-    deferred Phase 6.1 extension.
+    ``P`` and ``pi0`` remain global.  :class:`PartialPooling` pools named
+    parameters across participants instead.
     """
 
 
-PoolingSpec = Union[FullPooling, NoPooling]
+#: How a pooled positive increment (v's gap between consecutive regimes, a's
+#: shift between regimes) is distributed across participants.
+GapDistribution = Literal["lognormal", "halfnormal", "softplus"]
+_GAP_DISTRIBUTIONS: tuple[str, ...] = ("lognormal", "halfnormal", "softplus")
+
+
+@dataclass
+class PartialPooling:
+    """Hierarchical (partial) pooling of the named SSM parameters.
+
+    Each pooled parameter gets one value per participant, drawn from a
+    population distribution whose mean and spread are fitted in the same model
+    (non-centred, on the parameter's link scale: identity for ``v``, log for
+    ``a`` and ``t``, logit for ``z``).  Parameters not named here stay global,
+    as under full pooling.  See the design doc §11 and the math doc §3.2.
+
+    Parameters
+    ----------
+    params
+        The pooled parameters, e.g. ``("v", "a", "z", "t")``.  It must be
+        given: naming them keeps a call's meaning as more parameters become
+        poolable.  Poolable: ``v``, ``a``, ``z``, ``t``.
+    gap
+        Distribution of each participant's positive increments: v's gap
+        between consecutive regimes, which keeps each participant's ``v``
+        ordered by construction, and a's shift between regimes when ``a``
+        switches.  ``"lognormal"`` (``exp(mu + sigma * eps)``),
+        ``"halfnormal"`` (``sigma * |eps|``, mass near zero) or ``"softplus"``
+        (``softplus(mu + sigma * eps)``).
+    shift_direction
+        When ``a`` both switches and is pooled (K = 2), the sign of
+        ``log a(n, 1) - log a(n, 0)`` for every participant: ``"asc"`` for
+        ``a`` larger in regime 1, ``"desc"`` for ``a`` larger in regime 0.
+        It is fixed, not estimated, so that it cannot bring back the swapped
+        labelling: a participant whose true shift has the other sign gets a
+        shift near zero (or, if their regimes are hard to tell apart, may be
+        fitted with the regimes swapped).
+    priors
+        Optional priors for the population nodes, keyed by node name (e.g.
+        ``{"v_sigma": {"name": "HalfNormal", "sigma": 0.5}}``), as prior dicts
+        or ``bmb.Prior``.  The defaults are those of the math doc §3.2.
+    """
+
+    params: tuple[str, ...]
+    gap: GapDistribution = "lognormal"
+    shift_direction: Literal["asc", "desc"] = "asc"
+    priors: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Normalise ``params`` to a tuple and check the options."""
+        if isinstance(self.params, str):
+            self.params = (self.params,)
+        self.params = tuple(self.params)
+        if not self.params:
+            raise ValueError("PartialPooling needs at least one parameter to pool.")
+        if len(set(self.params)) != len(self.params):
+            raise ValueError(f"PartialPooling.params repeats a name: {self.params}.")
+        if self.gap not in _GAP_DISTRIBUTIONS:
+            raise ValueError(
+                f"Unknown gap distribution {self.gap!r}; use one of "
+                f"{list(_GAP_DISTRIBUTIONS)}."
+            )
+        if self.shift_direction not in ("asc", "desc"):
+            raise ValueError(
+                f"shift_direction must be 'asc' or 'desc', got "
+                f"{self.shift_direction!r}."
+            )
+        self.priors = dict(self.priors or {})
+
+
+PoolingSpec = Union[FullPooling, NoPooling, PartialPooling]
 
 
 # ---------------------------------------------------------------------------
@@ -393,13 +463,26 @@ def resolve_ordering(
 
 
 def resolve_pooling(spec: PoolingSpec | str | None) -> PoolingSpec:
-    """Normalise a user pooling input into a spec dataclass."""
+    """Normalise a user pooling input into a spec dataclass.
+
+    ``None`` / ``"full"`` give :class:`FullPooling`, ``"none"`` gives
+    :class:`NoPooling`.  Partial pooling has no string shorthand: it names the
+    parameters it pools, ``PartialPooling(params=("v", ...))``.
+    """
     if spec is None:
         return FullPooling()
-    if isinstance(spec, (FullPooling, NoPooling)):
+    if isinstance(spec, (FullPooling, NoPooling, PartialPooling)):
         return spec
     if isinstance(spec, str):
         if spec in ("full", "none"):
             return FullPooling() if spec == "full" else NoPooling()
-        raise ValueError(f"Unknown pooling option {spec!r}; use 'full' or 'none'.")
+        if spec == "partial":
+            raise ValueError(
+                "Partial pooling names the parameters it pools: pass "
+                'pooling=PartialPooling(params=("v", ...)) instead of "partial".'
+            )
+        raise ValueError(
+            f"Unknown pooling option {spec!r}; use 'full', 'none' or "
+            "PartialPooling(params=(...))."
+        )
     raise TypeError(f"Unsupported pooling input of type {type(spec)!r}.")
