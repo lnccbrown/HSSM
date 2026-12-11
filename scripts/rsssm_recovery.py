@@ -213,17 +213,19 @@ def _nodes(pooling: str, posterior, pooled=None) -> tuple[list[str], list[str]]:
     parameters are judged per person, and the population nodes and the
     parameters kept global as group-level nodes. A transition matrix per
     person (``--transitions logistic-normal``) is judged per person under
-    every pooling, with its population nodes at the group level. A fixed
-    parameter has no node.
+    every pooling, with its population nodes at the group level, and so is
+    a ``pi0`` per person (the stationary start of each person's ``P``); a
+    single ``pi0`` is judged at the group level. Only nodes in ``posterior``
+    are judged: a fixed parameter has no node.
     """
-    # A transition matrix per person, (chain, draw, N, K, K), is judged per
-    # person, and its population nodes as group-level nodes; so is a pi0 per
-    # person (the stationary start of each person's P).
+    # A transition matrix per person is (chain, draw, N, K, K); a pi0 per
+    # person is (chain, draw, N, K).
     person_P = "P" in posterior and posterior["P"].ndim == 5
+    person_pi0 = "pi0" in posterior and posterior["pi0"].ndim == 4
     shared = [] if person_P else ["P"]
-    if "pi0" in posterior and not person_P:
+    if "pi0" in posterior and not person_pi0:
         shared.append("pi0")
-    person_shared = ["P"] if person_P else []
+    person_shared = (["P"] if person_P else []) + (["pi0"] if person_pi0 else [])
     params = [p for p in ("v", "a", "z", "t") if p in posterior]
     population = [n for n in _POPULATION_NODES if n in posterior]
     if pooling == "none":
