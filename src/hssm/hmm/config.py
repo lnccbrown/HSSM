@@ -24,6 +24,7 @@ from .specs import (
     PoolingSpec,
     TransitionPriorSpec,
     UniformInitialDistribution,
+    resolve_initial_distribution,
 )
 
 if TYPE_CHECKING:
@@ -64,6 +65,9 @@ class RSSSMConfig(BaseModelConfig):
         The (resolved) transition-matrix prior spec.
     initial_distribution
         The (resolved) initial-state distribution spec.  Defaults to uniform.
+        ``StationaryInitialDistribution`` sets ``pi0`` to the stationary
+        distribution of ``P``, which assumes each session starts in
+        equilibrium (see its docstring).
     ordering
         The (resolved) label-switching spec.  Defaults to ``AutoOrdering``.
     pooling
@@ -115,6 +119,12 @@ class RSSSMConfig(BaseModelConfig):
         """Validate the regime-switching configuration."""
         if self.K < 2:
             raise ValueError(f"K must be >= 2, got K={self.K}.")
+        # A hand-built config may hold a shorthand such as "stationary".  It is
+        # resolved here, where both construction paths meet, so that a bad value
+        # fails now, not once the data have been checked and padded.
+        self.initial_distribution = resolve_initial_distribution(
+            self.initial_distribution
+        )
         # The emission is always resolved from the SSM model, so it is required —
         # and it is checked first because `list_params` is derived from it.
         if self.model is None:

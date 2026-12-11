@@ -23,6 +23,7 @@ from .specs import (
     NoOrdering,
     NoPooling,
     OrderByParam,
+    StationaryInitialDistribution,
     StickyDirichlet,
     UniformInitialDistribution,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "UniformInitialDistribution",
     "FixedInitialDistribution",
     "DirichletInitialDistribution",
+    "StationaryInitialDistribution",
     "AutoOrdering",
     "OrderByParam",
     "NoOrdering",

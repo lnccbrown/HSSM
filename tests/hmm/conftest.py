@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import jax
 import numpy as np
 import pandas as pd
 import pymc as pm
 import pytensor
 import pytensor.tensor as pt
 import pytest
+import xarray as xr
 
 import hssm
+from hssm.hmm.specs import NoPooling
 from hssm.likelihoods import DDM
 
 # Tutorial ground truth (docs/tutorials/hmm_ddm_regime_switching.ipynb).
@@ -188,3 +191,68 @@ def make_panel(n_participants, t_each, seed=0, theta=None):
         sub["participant_id"] = p
         frames.append(sub)
     return pd.concat(frames, ignore_index=True)
+
+
+@pytest.fixture
+def pin_float64():
+    """Run a test in float64, the precision its tolerances assume, then restore.
+
+    Other test modules call ``hssm.set_floatX("float32")`` when they are
+    imported, so without this the precision would depend on which modules the
+    worker collected.  A module opts in with ``pytestmark =
+    pytest.mark.usefixtures("pin_float64")``; a float32 case inside it sets
+    float32 itself, with ``pytensor.config.change_flags(floatX="float32")``,
+    which restores everything it changes (``hssm.set_floatX`` also writes
+    environment variables that outlive the test).
+    """
+    prev_floatx, prev_x64 = pytensor.config.floatX, jax.config.jax_enable_x64
+    pytensor.config.floatX = "float64"
+    jax.config.update("jax_enable_x64", True)
+    yield
+    pytensor.config.floatX = prev_floatx
+    jax.config.update("jax_enable_x64", prev_x64)
+
+
+def random_stochastic(rng, shape):
+    """Random row-stochastic arrays of ``shape``, entries bounded away from 0."""
+    raw = rng.uniform(0.05, 1.0, size=shape)
+    return raw / raw.sum(axis=-1, keepdims=True)
+
+
+def ragged_panel():
+    """Three participants of DDM data, with 30, 20 and 30 trials."""
+    panel = make_panel(3, 30)
+    # Participant 1 keeps 20 of its 30 trials.
+    drop = (panel["participant_id"] == 1) & (
+        panel.groupby("participant_id").cumcount() >= 20
+    )
+    return panel[~drop].reset_index(drop=True)
+
+
+def hand_built_posterior(model, *, n_chains=2, n_draws=6, per_person_P=False, seed=5):
+    """A hand-built posterior for a v-switching DDM, in ``model``'s pooling and K.
+
+    ``P`` is global, ``(chain, draw, K, K)``, or with ``per_person_P`` one per
+    participant, ``(chain, draw, N, K, K)``.
+    """
+    rng = np.random.default_rng(seed)
+    K, N = model.K, model.n_participants
+    lead = (n_chains, n_draws)
+    no_pooling = isinstance(model.model_config.pooling, NoPooling)
+    person = (N,) if no_pooling else ()
+    dims = ("p",) if no_pooling else ()
+    v = np.sort(rng.normal(0.5, 0.8, size=lead + person + (K,)), axis=-1)
+    data = {
+        "v": (("chain", "draw", *dims, "v_dim"), v),
+        "a": (("chain", "draw", *dims), rng.uniform(0.7, 1.1, lead + person)),
+        "z": (("chain", "draw", *dims), rng.uniform(0.4, 0.6, lead + person)),
+        "t": (("chain", "draw", *dims), rng.uniform(0.05, 0.15, lead + person)),
+    }
+    if per_person_P:
+        P = random_stochastic(rng, lead + (N, K, K))
+        data["P"] = (("chain", "draw", "p", "P_dim_0", "P_dim_1"), P)
+    else:
+        P = random_stochastic(rng, lead + (K, K))
+        data["P"] = (("chain", "draw", "P_dim_0", "P_dim_1"), P)
+    coords = {"chain": np.arange(n_chains), "draw": np.arange(n_draws)}
+    return xr.DataTree.from_dict({"posterior": xr.Dataset(data, coords=coords)})

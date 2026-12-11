@@ -1,4 +1,4 @@
-"""Panel-preprocessing utilities for regime-switching SSMs.
+"""Utilities for regime-switching SSMs: panel preprocessing and Markov chains.
 
 Unlike RLSSM (which requires a *balanced* panel), :class:`RSSSM` supports
 unbalanced panels by end-padding every participant to ``T_max`` and carrying an
@@ -6,16 +6,166 @@ emission mask that zeroes the padded steps inside the forward recursion (design
 doc §3.5).  The padded marginal is **exact**: a padded step contributes 0 to
 the emission term while the transition still advances, and because each row of
 ``P`` sums to 1 the running marginal is unchanged.
+
+:func:`log_stationary_distribution` gives the starting state of
+``initial_distribution="stationary"``.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pytensor.tensor as pt
+from pytensor.graph.basic import Variable
+from scipy.special import logsumexp as _np_logsumexp
 
 if TYPE_CHECKING:
     import pandas as pd
+
+
+def log_stationary_distribution(log_P: Any) -> Any:
+    """Return the log stationary distribution of each transition matrix.
+
+    ``pi`` solves ``pi P = pi`` with ``sum(pi) = 1``: the long-run share of
+    trials spent in each regime.  This takes ``log P`` and returns ``log pi``,
+    the form the forward pass uses; :func:`stationary_distribution` takes
+    ``P`` and returns ``pi``.
+
+    Parameters
+    ----------
+    log_P
+        Logs of row-stochastic transition matrices, of shape ``(..., K, K)``,
+        ``P[..., j, k] = P(k | j)``, as a NumPy array or a PyTensor tensor;
+        leading axes (e.g. participants) are batched over.  For a tensor, the
+        lengths of the last two axes must be known when the graph is built.
+        The diagonal is not read.
+
+    Returns
+    -------
+    np.ndarray or pt.TensorVariable
+        ``log pi`` of shape ``(..., K)``, of the same kind as ``log_P`` (a
+        NumPy array is computed in float64); ``-inf`` where ``pi`` is 0.
+
+    Notes
+    -----
+    Computed by the Grassmann-Taksar-Heyman (GTH) algorithm (Grassmann,
+    Taksar and Heyman, 1985, Operations Research 33(5)), on logs: Gaussian
+    elimination that folds the regimes ``K - 1, ..., 1`` one at a time into
+    the regimes below them, then recovers each regime's share by back
+    substitution.  It only adds and multiplies non-negative numbers and
+    divides by sums of them, which on logs are ``logsumexp``, ``logaddexp``,
+    sums and differences.  Hence:
+
+    - **Precision.**  Nothing cancels.  The relative error of ``pi`` is a
+      small multiple of ``|log P_min|`` machine epsilons, ``P_min`` being the
+      smallest off-diagonal entry: about ``1e-14`` in float64 at switch
+      probabilities of ``1e-14``.  This is relative to the off-diagonal
+      entries as given; if they are computed as 1 minus a stay probability,
+      they carry its rounding error, and so does ``pi``.  Solving ``(P^T - I)
+      pi = 0`` with one equation replaced by ``sum(pi) = 1`` instead forms
+      ``1 - P_kk`` and loses about ``-log10(1 - P_kk)`` digits: at stay
+      probabilities of ``1 - 1e-12`` its relative error is of order ``1e-4``.
+    - **Range.**  Ratios of probabilities are differences of logs, so they
+      neither overflow nor underflow: ``log pi`` is finite wherever ``log P``
+      is, also where ``pi`` itself is below the smallest float.
+    - **Gradient.**  The derivatives of ``logsumexp`` and ``logaddexp`` are
+      weights between 0 and 1, so the gradient stays finite wherever ``log
+      P`` is, however rare the switches.  In an RSSSM, ``log P`` is the log
+      of the Dirichlet's simplex transform, which PyTensor rewrites into a
+      log-softmax of the free values: finite even where ``P`` underflows.
+    - **Backends.**  Every step is an elementwise operation, a slice or a
+      reduction; the tests run it on PyTensor's Python VM, Numba and JAX.
+
+    The diagonal of ``P`` is never read: a row's stay probability is 1 minus
+    its switch probabilities.  The elimination divides by each regime's
+    probability of moving, eventually, to a lower-numbered regime, so regime
+    0 must be reachable from every regime, as it is whenever the off-diagonal
+    entries are positive (e.g. under the Dirichlet transition prior).
+    Otherwise the result is NaN, even when ``pi`` is unique, which only takes
+    a single closed class (say, a regime other than 0 that is never left).
+
+    At ``K = 2``, ``pi = (P_10, P_01) / (P_01 + P_10)``, i.e. ``(1 - P_11,
+    1 - P_00) / (2 - P_00 - P_11)``.
+    """
+    # The same steps run on PyTensor tensors or NumPy arrays.
+    logsumexp: Any
+    logaddexp: Any
+    where: Any
+    stack: Any
+    zeros_like: Any
+    symbolic = isinstance(log_P, Variable)
+    if symbolic:
+        log_P = pt.as_tensor_variable(log_P)
+        shape = log_P.type.shape  # static; None where unknown
+        logsumexp, logaddexp = pt.logsumexp, pt.logaddexp
+        where, stack, zeros_like = pt.where, pt.stack, pt.zeros_like
+    else:
+        log_P = np.asarray(log_P, dtype=float)
+        shape = log_P.shape
+        logsumexp, logaddexp = _np_logsumexp, np.logaddexp
+        where, stack, zeros_like = np.where, np.stack, np.zeros_like
+    if len(shape) < 2 or shape[-1] is None or shape[-2] != shape[-1]:
+        # A static length of None does not equal K: the check stays, since a
+        # graph cannot slice an (n, K) input with n != K into the right result.
+        known = ", both known when the graph is built" if symbolic else ""
+        raise ValueError(
+            "Transition matrices must have shape (..., K, K): the last two axes "
+            f"of equal length{known}; got shape {shape}."
+        )
+    K = int(shape[-1])
+
+    # A placeholder on the diagonal, which is never read, so that a stay
+    # probability of exactly 0 cannot put -inf into the elimination.
+    L = where(np.eye(K, dtype=bool), zeros_like(log_P), log_P)
+
+    # Elimination.  On entering step n, `L` is the log of the chain watched
+    # only while it is in regimes 0..n (the regimes above n are folded in):
+    # exp(L[i, j]) is the rate of moving i -> j, directly or through them.
+    # Folding n in turns each move i -> n into a move to the regime j < n that
+    # n leaves for next, which n picks with probability exp(L[n, j]) / leave.
+    # `log_ratios[n][..., i]` is log(exp(L[i, n]) / leave).
+    log_ratios: dict[int, Any] = {}
+    for n in range(K - 1, 0, -1):
+        log_leave = logsumexp(L[..., n, :n], axis=-1)
+        log_ratios[n] = L[..., :n, n] - log_leave[..., None]
+        L = logaddexp(L[..., :n, :n], log_ratios[n][..., :, None] + L[..., n, None, :n])
+
+    # Back substitution of pi_n / pi_0 = sum_{i < n} (pi_i / pi_0) ratios[n][i],
+    # on logs, from log(pi_0 / pi_0) = 0; then normalise.
+    log_w = [zeros_like(log_P[..., 0, 0])]
+    for n in range(1, K):
+        log_w.append(logsumexp(stack(log_w, axis=-1) + log_ratios[n], axis=-1))
+    log_w_all = stack(log_w, axis=-1)
+    return log_w_all - logsumexp(log_w_all, axis=-1, keepdims=True)
+
+
+def stationary_distribution(P: Any) -> Any:
+    """Return the stationary distribution of each transition matrix in ``P``.
+
+    ``pi`` solves ``pi P = pi`` with ``sum(pi) = 1``: the long-run share of
+    trials spent in each regime.  It is the exponential of
+    :func:`log_stationary_distribution` of ``log P``; see there for the
+    algorithm, its precision and when it returns NaN.
+
+    Parameters
+    ----------
+    P
+        Row-stochastic transition matrices of shape ``(..., K, K)``,
+        ``P[..., j, k] = P(k | j)``, as a NumPy array or a PyTensor tensor;
+        leading axes (e.g. participants) are batched over.
+
+    Returns
+    -------
+    np.ndarray or pt.TensorVariable
+        ``pi`` of shape ``(..., K)``, of the same kind as ``P`` (a NumPy
+        array is computed in float64).
+    """
+    if isinstance(P, Variable):
+        return pt.exp(log_stationary_distribution(pt.log(P)))
+    with np.errstate(divide="ignore"):  # log(0) = -inf: a move that never happens
+        log_P = np.log(np.asarray(P, dtype=float))
+    return np.exp(log_stationary_distribution(log_P))
 
 
 def pad_and_align_to_T_max(

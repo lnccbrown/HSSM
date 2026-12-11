@@ -41,6 +41,7 @@ from .specs import (
     DirichletInitialDistribution,
     FixedInitialDistribution,
     NoPooling,
+    StationaryInitialDistribution,
     StickyDirichlet,
     UniformInitialDistribution,
     resolve_initial_distribution,
@@ -48,7 +49,7 @@ from .specs import (
     resolve_pooling,
     resolve_transition_prior,
 )
-from .utils import pad_and_align_to_T_max
+from .utils import log_stationary_distribution, pad_and_align_to_T_max
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -143,6 +144,19 @@ def _ascending_initval(
     return pm.pytensorf.floatX(grid)
 
 
+def _describe_initial_distribution(spec: Any, K: int) -> str:
+    """Summarise an initial-distribution spec for ``RSSSM.__repr__``."""
+    if isinstance(spec, UniformInitialDistribution):
+        return "uniform"
+    if isinstance(spec, StationaryInitialDistribution):
+        return "stationary (pi0 P = pi0)"
+    if isinstance(spec, FixedInitialDistribution):
+        return f"fixed {np.round(spec.pi0_value(K), 4).tolist()}"
+    if isinstance(spec, DirichletInitialDistribution):
+        return f"Dirichlet(alpha={spec.concentration(K).tolist()})"
+    return type(spec).__name__
+
+
 @theme.targets_axes
 def _draw_regime_recovery(freq: np.ndarray, true_regimes: Any, *, ax: Any) -> Any:
     """Draw the regime probabilities `freq` (trials x regimes) into `ax`."""
@@ -202,9 +216,27 @@ class RSSSM(HSSMBase):
     model_config
         Pre-built ``RSSSMConfig`` (advanced path).  Mutually exclusive with the
         granular args above.
-    transition_prior, initial_distribution, ordering, pooling
+    transition_prior, ordering, pooling
         Spec inputs (dataclass, HSSM-style dict, or shorthand) for the Markov
         chain structure and label-switching.
+    initial_distribution
+        The distribution ``pi0`` of each participant's first regime:
+
+        - ``"uniform"`` (the default, also ``None``): ``1 / K`` per regime.
+        - ``"stationary"``: the stationary distribution of the transition
+          matrix, ``pi0 P = pi0``, the long-run share of trials in each
+          regime.  ``P`` is global, so every participant starts from the same
+          ``pi0``.  It adds no parameters and is exposed as the deterministic
+          ``pi0``.  It assumes the session starts in equilibrium, as if the
+          regime chain had already been running; a warm-up phase, in which
+          early trials favour one regime, breaks that assumption (a fixed
+          vector or a Dirichlet ``pi0`` describes such a start).
+        - A fixed length-K vector (e.g. ``[0.8, 0.2]``).
+        - ``{"name": "Dirichlet", "alpha": ...}`` (or a ``bmb.Prior``): an
+          estimable global ``pi0``, informed only by each participant's
+          first trial.
+
+        A spec dataclass from :mod:`hssm.hmm.specs` is also accepted.
     loglik_kind
         ``"analytical"`` (Phase 2) or ``"approx_differentiable"`` (Phase 3).
     participant_col
@@ -796,7 +828,7 @@ class RSSSM(HSSMBase):
             log_P = pt.log(P)
 
             # --- initial distribution pi0 (K,) ---
-            log_pi0 = self._make_log_pi0(cfg.initial_distribution, K)
+            log_pi0 = self._make_log_pi0(cfg.initial_distribution, K, log_P)
 
             # --- SSM parameters (switching / shared / fixed) ---
             param_values: dict[str, pt.TensorVariable] = {}
@@ -830,8 +862,15 @@ class RSSSM(HSSMBase):
 
         return model
 
-    def _make_log_pi0(self, spec, K: int) -> pt.TensorVariable:
-        """Create the log initial-state distribution node."""
+    def _make_log_pi0(
+        self, spec, K: int, log_P: pt.TensorVariable
+    ) -> pt.TensorVariable:
+        """Create the log initial-state distribution node.
+
+        ``log_P`` is the log transition matrix, ``(K, K)`` or per participant
+        ``(N, K, K)``; only the stationary option reads it, and then gives
+        ``log pi0`` of shape ``(K,)`` or ``(N, K)``.
+        """
         if isinstance(spec, UniformInitialDistribution):
             return pt.as_tensor_variable(np.log(spec.pi0_value(K)))
         if isinstance(spec, FixedInitialDistribution):
@@ -839,6 +878,17 @@ class RSSSM(HSSMBase):
         if isinstance(spec, DirichletInitialDistribution):
             pi0 = pm.Dirichlet("pi0", a=spec.concentration(K), shape=(K,))
             return pt.log(pi0)
+        if isinstance(spec, StationaryInitialDistribution):
+            # A function of P, not a parameter.  Computed on logs from `log_P`
+            # (a log-softmax once rewritten), so it and its gradient stay
+            # finite however rare the switches; `pi0` is exposed so that the
+            # posterior shows the starting distribution the fit used.
+            log_pi0 = log_stationary_distribution(log_P)
+            pm.Deterministic("pi0", pt.exp(log_pi0))
+            # In float64, as the uniform and fixed options' constant log pi0
+            # is, so that under floatX = float32 the forward pass runs in
+            # float64 whichever option is chosen.
+            return pt.cast(log_pi0, "float64")
         raise TypeError(f"Unsupported initial_distribution spec {type(spec)!r}.")
 
     def _make_param(
@@ -1138,6 +1188,10 @@ class RSSSM(HSSMBase):
             f"Switching parameters: {', '.join(self.switching_params) or 'none'}",
             f"Shared parameters: {', '.join(shared) or 'none'}",
             f"Pooling: {pooling}",
+            "Initial distribution: "
+            + _describe_initial_distribution(
+                self.model_config.initial_distribution, self.K
+            ),
             (
                 f"Ordering anchor: {anchor.name} ({anchor.direction})"
                 if anchor is not None
@@ -1199,9 +1253,10 @@ class RSSSM(HSSMBase):
             When ``True``, attach the per-trial ``log_likelihood`` group via
             :meth:`compute_log_likelihood` (needed for ``arviz.loo``).
             Defaults to ``False``: unlike a standard HSSM model whose per-trial
-            logp is vectorised, RSSSM reconstructs it post-hoc with a pure-NumPy
-            forward filter over every draw (``O(chains·draws·N·T)``), which is
-            costly on large posteriors — so it is opt-in here (call
+            logp is vectorised, RSSSM reconstructs it post-hoc by rerunning the
+            forward filter over every draw (``O(chains·draws·N·T)``, compiled
+            and batched over draws and participants), which takes seconds to
+            minutes on large posteriors — so it is opt-in here (call
             ``compute_log_likelihood`` later instead if preferred).
 
         Notes
@@ -1388,14 +1443,16 @@ class RSSSM(HSSMBase):
         The sampler graph contributes only the scalar marginal (§3.4), so the
         ``log_likelihood`` group needed by ``arviz.loo`` is
         reconstructed here from the saved posterior: per draw, the forward
-        filter's running log-evidence yields ``delta_t = logZ_t - logZ_{t-1}``,
-        whose per-participant sum equals the marginal the sampler used.
+        filter's step log-normaliser of each trial is ``delta_t = logZ_t -
+        logZ_{t-1}`` for the running log-evidence ``logZ_t``, and their
+        per-participant sum equals the marginal the sampler used.
 
         The per-trial terms are one-step-ahead predictives and are serially
         dependent within a participant, so the ``arviz.loo`` estimate
         is an *approximate* leave-one-out (use it as a relative comparison score,
-        not an exact LOO).  This recomputes the forward filter for every
-        posterior draw, so it can be slow on large posteriors.
+        not an exact LOO).  This reruns the forward filter, compiled and
+        batched over draws and participants, for every posterior draw, and
+        evaluates the emission once per draw.
 
         Parameters
         ----------
