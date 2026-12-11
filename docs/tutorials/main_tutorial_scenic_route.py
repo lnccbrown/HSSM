@@ -2790,6 +2790,7 @@ def _(N_CHAINS, N_DRAWS, N_TUNE, PYMC_PROGRESS, SEEDS, ddm_pymc, pm, quiet_call)
     with ddm_pymc:
         ddm_pymc_trace = quiet_call(
             pm.sample,
+            nuts_sampler="pymc",
             chains=N_CHAINS,
             cores=1,
             draws=N_DRAWS,
