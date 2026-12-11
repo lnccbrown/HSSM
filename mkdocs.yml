@@ -54,6 +54,7 @@ nav:
           - HMM with DDM emissions: tutorials/hmm_ddm_regime_switching.ipynb
           - Regime-switching SSMs (RSSSM), two regimes: tutorials/rsssm_regime_switching.ipynb
           - Regime-switching SSMs (RSSSM), three regimes: tutorials/rsssm_k3.ipynb
+          - Hierarchical regime-switching SSMs: tutorials/rsssm_hierarchical.ipynb
           - Attentional DDM (aDDM): tutorials/attentional_ddm.ipynb
       - Reinforcement learning models:
           - RLSSM basics: tutorials/rlssm_basic.ipynb
@@ -205,6 +206,7 @@ plugins:
         - tutorials/hmm_ddm_regime_switching.ipynb
         - tutorials/rsssm_regime_switching.ipynb
         - tutorials/rsssm_k3.ipynb
+        - tutorials/rsssm_hierarchical.ipynb
         - archive/hssm_tutorial_workshop_1.ipynb
         - archive/hssm_tutorial_workshop_2.ipynb
         - tutorials/rlssm_basic.ipynb

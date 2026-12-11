@@ -28,5 +28,34 @@ produces the per-trial log-likelihood needed for `arviz.loo`.
             - infer_regimes
             - compute_log_likelihood
             - plot_regime_recovery
+            - plot_participant_regimes
             - find_MAP
             - graph
+
+## Hierarchical models
+
+!!! warning "Experimental"
+
+    Partial pooling and per-participant transition matrices are new in HSSM
+    0.7.0 and experimental: their interface may change in a later release
+    without a deprecation period.
+
+With several participants, `PartialPooling(params=(...))` draws each
+participant's value of the named parameters from population distributions
+fitted in the same model, and `LogisticNormalTransitions()` gives each
+participant their own transition matrix. Both sample with nutpie by default
+(`pip install 'hssm[nutpie]'`). The
+[hierarchical RSSSM tutorial](../tutorials/rsssm_hierarchical.ipynb) fits them
+together.
+
+::: hssm.hmm.PartialPooling
+    handler: python
+    options:
+        show_root_heading: true
+        show_object_full_path: false
+
+::: hssm.hmm.LogisticNormalTransitions
+    handler: python
+    options:
+        show_root_heading: true
+        show_object_full_path: false

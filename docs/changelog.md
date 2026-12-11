@@ -26,6 +26,8 @@ This version includes the following changes:
 
 11. **`RSSSM.plot_participant_regimes()` draws each participant's regime probabilities, titled with their own estimates** (towards #957). One panel per participant (all of them, or `participants=[...]`), each drawn as `plot_regime_recovery` draws one and titled with the posterior means of that participant's own parameters: per regime for a switching parameter, and `P(stay)` per regime with `LogisticNormalTransitions`. A participant's own parameters are the pooled ones under partial pooling and every inferred one under no pooling; under full pooling the titles name the participant only. `true_regimes=` takes one sequence per participant, and `ncols=` lays the panels out in columns. It returns the figure.
 
+12. **New tutorial: *Hierarchical regime-switching SSMs*** (towards #957). It simulates 20 participants with 300 trials each, every one with their own drift rates, boundaries, starting point, non-decision time and switching rates, and fits them with `PartialPooling(params=("v", "a", "z", "t"))` and `LogisticNormalTransitions()` on nutpie, with `v` and `a` switching. It checks the sampler, compares the population nodes and every participant's parameters with the truth, recovers each participant's regimes with `plot_participant_regimes`, and computes per-trial LOO with its caveat: the per-trial terms are one-step-ahead predictions, and leave-one-participant-out is not available. The API page documents `PartialPooling` and `LogisticNormalTransitions`.
+
 #### Dependency changes:
 
 1. **New optional extra `inspect`** (`lanfactory>=0.12.0`, which depends on torch) for the network-inspection plots (#1505). It is not installed by default or by the `dev` group.
