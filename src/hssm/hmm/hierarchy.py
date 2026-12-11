@@ -9,6 +9,9 @@ the population nodes and a standard-normal offset (math doc §3.2).
   ``v(n, 0) = v_mu + v_sigma * eps`` and each later regime adds a positive gap
   (subtracts it, for a descending order) drawn from the gap's own population.
 - ``a`` the same in every regime: ``log a(n) = a_mu + a_sigma * eps``.
+- ``a`` switching (K = 2): a baseline ``b(n)`` as above plus a centred shift,
+  ``log a(n, k) = b(n) + c_k * s * d(n)`` with ``c = (-1/2, +1/2)``, the fixed
+  direction ``s`` and a positive magnitude ``d(n)`` from the gap distribution.
 
 The per-participant values are exposed as ``pm.Deterministic`` nodes named
 after the parameter (``v``, ``a``), so the posterior holds them under the same
@@ -65,19 +68,23 @@ _DEFAULT_PRIORS: dict[str, dict[str, Any]] = {
 }
 
 # Priors of a positive increment's population, per distribution: v's gap
-# (typically about 1.5).
+# (typically about 1.5) and the magnitude of a's shift on the log scale
+# (typically about 0.3).
 _INCREMENT_PRIORS: dict[str, dict[str, dict[str, dict[str, Any]]]] = {
     "lognormal": {
         "v_gap": {"mu": _normal(0.0, 1.0), "sigma": _half_normal(0.4)},
+        "a_shift": {"mu": _normal(-1.5, 1.0), "sigma": _half_normal(0.5)},
     },
     # softplus(x) is about exp(x) for small x and about x for large x; the
-    # location prior puts the median gap where the log-normal's is (1).
+    # location priors put the median increment where the log-normal's is.
     "softplus": {
         "v_gap": {"mu": _normal(0.541, 1.0), "sigma": _half_normal(0.6)},
+        "a_shift": {"mu": _normal(-1.5, 1.0), "sigma": _half_normal(0.5)},
     },
     # A half-normal increment has a scale only: its mean is sigma * sqrt(2/pi).
     "halfnormal": {
         "v_gap": {"sigma": _half_normal(2.0)},
+        "a_shift": {"sigma": _half_normal(0.5)},
     },
 }
 
@@ -99,6 +106,8 @@ def population_node_names(
         names += [f"{name}_mu", f"{name}_sigma"]
         if name == "v":
             names += increment_node_names("v_gap", gap)
+        if name == "a" and "a" in switching:
+            names += increment_node_names("a_shift", gap)
     return names
 
 
@@ -203,10 +212,7 @@ class PooledBuilder:
             return self._make_v(), True
         if name == "a":
             if "a" in self.switching:
-                raise NotImplementedError(
-                    "`a` cannot be both switching and pooled yet; drop it from "
-                    "switching_params to pool it the same in every regime."
-                )
+                return self._make_switching_a(), True
             return self._make_shared("a", pt.exp), False
         raise NotImplementedError(f"{name!r} cannot be pooled.")
 
@@ -237,3 +243,22 @@ class PooledBuilder:
         sigma = self._spread(f"{name}_sigma", _DEFAULT_PRIORS[f"{name}_sigma"])
         eps = self._offset(f"{name}_offset", (N,))
         return pm.Deterministic(name, inverse_link(mu + sigma * eps))
+
+    def _make_switching_a(self) -> pt.TensorVariable:
+        """Return a (N, 2): a baseline plus a centred shift of fixed sign."""
+        N, K = self.n_participants, self.K
+        if K != 2:
+            raise NotImplementedError(
+                "Switching `a` under partial pooling is implemented for K = 2 "
+                f"only, got K = {K}: how a shift of the same sign for everyone "
+                "generalises beyond two regimes is open."
+            )
+        mu = self._node("a_mu", _DEFAULT_PRIORS["a_mu"])
+        sigma = self._spread("a_sigma", _DEFAULT_PRIORS["a_sigma"])
+        eps = self._offset("a_offset", (N,))
+        b = mu + sigma * eps  # (N,) log baseline
+        d, _ = self._increment("a_shift", (N,))  # (N,) shift magnitude
+        s = 1.0 if self.spec.shift_direction == "asc" else -1.0
+        c = np.array([-0.5, 0.5])
+        log_a = b[:, None] + s * d[:, None] * c[None, :]
+        return pm.Deterministic("a", pt.exp(log_a))

@@ -180,3 +180,50 @@ def test_pooled_a_recovers_v_and_a(pooled_a_fit):
     true_sd = float(np.std(np.log(truth.a[:, 0])))
     _log.info("a_sigma 90%% interval [%.3f, %.3f]; truth's SD %.3f", lo, hi, true_sd)
     assert lo < POOLED_A_POPULATION.sd_log_a < hi
+
+
+# ---------------------------------------------------------------------------
+# PR 5: pooling a that switches, a baseline plus a same-sign shift
+# ---------------------------------------------------------------------------
+
+#: PR 5's population: the default one, with z and t the same for everyone.
+SWITCHING_A_POPULATION = RecoveryPopulation(sd_logit_z=0.0, sd_log_t=0.0)
+# Twice the posterior-mean RMSE this fit gave in float64 (v 0.209, a 0.149):
+# a regression guard.  It covered v 11/12 and a 11/12, with no divergences and
+# R-hat at most 1.014 (group) and 1.008 (person); the shift log a(n, 1) -
+# log a(n, 0) had RMSE 0.120, one person's true shift being -0.026, which the
+# model's positive shift cannot reach.  It took 133 s, sharing 4 CPUs with
+# other work.
+SWITCHING_A_MAX_RMSE = {"v": 0.42, "a": 0.30}
+
+
+@pytest.fixture(scope="module")
+def switching_a_fit():
+    """Pooled v and a, both switching, on PR 5's population."""
+    data, truth = simulate_rsssm_population(
+        SEED, N_PEOPLE, N_TRIALS, SWITCHING_A_POPULATION
+    )
+    model = RSSSM(
+        data=data,
+        model="ddm",
+        K=2,
+        switching_params=["v", "a"],
+        pooling=PartialPooling(params=("v", "a")),
+    )
+    idata = model.sample(**SLOW_TEST_SAMPLING, random_seed=SEED, progressbar=False)
+    return model, idata, truth
+
+
+def test_switching_a_recovers_v_and_a(switching_a_fit):
+    """Each person's v and a(n, k) are recovered, with a larger in regime 1."""
+    _, idata, truth = switching_a_fit
+    post = idata.posterior
+    a = post["a"].values
+    assert a.shape[-2:] == (N_PEOPLE, 2)
+    assert bool((a[..., 1] > a[..., 0]).all())
+    group = ["v_mu", "v_sigma", "v_gap_mu", "v_gap_sigma", "a_mu", "a_sigma"]
+    group += ["a_shift_mu", "a_shift_sigma", "z", "t", "P"]
+    _check(idata, truth, SWITCHING_A_MAX_RMSE, group, ["v", "a"])
+    shift = np.log(a[..., 1]) - np.log(a[..., 0])
+    rmse = float(np.sqrt(np.mean((shift.mean(axis=(0, 1)) - truth.log_a_shift) ** 2)))
+    _log.info("shift RMSE %.3f; true shifts %s", rmse, np.round(truth.log_a_shift, 3))
