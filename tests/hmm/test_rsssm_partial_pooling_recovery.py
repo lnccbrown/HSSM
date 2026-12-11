@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 
 import jax
+import numpy as np
 import pytensor
 import pytest
 
@@ -129,3 +130,53 @@ def test_pooled_v_regimes_and_log_likelihood(pooled_v_fit):
     assert accuracy > 0.8
     ll = model.compute_log_likelihood(idata)["log_likelihood"]["obs"]
     assert ll.shape[-1] == N_PEOPLE * N_TRIALS
+
+
+# ---------------------------------------------------------------------------
+# PR 4: pooling a, the same in every regime
+# ---------------------------------------------------------------------------
+
+#: PR 4's population: a the same in both regimes (no shift), z and t the same
+#: for everyone.
+POOLED_A_POPULATION = RecoveryPopulation(
+    mu_shift=0.0, sd_shift=0.0, sd_logit_z=0.0, sd_log_t=0.0
+)
+# Twice the posterior-mean RMSE this fit gave in float64 (v 0.267, a 0.076):
+# a regression guard.  It covered v 11/12 and a 12/12, with no divergences and
+# R-hat at most 1.012 (group) and 1.005 (person); the 90% interval of a_sigma
+# was [0.114, 0.362], around the population's 0.15 (0.199 among these six
+# people).  It took 88 s, sharing 4 CPUs with other work.
+POOLED_A_MAX_RMSE = {"v": 0.54, "a": 0.16}
+
+
+@pytest.fixture(scope="module")
+def pooled_a_fit():
+    """Pooled v and a (a not switching) on PR 4's population."""
+    data, truth = simulate_rsssm_population(
+        SEED, N_PEOPLE, N_TRIALS, POOLED_A_POPULATION
+    )
+    model = RSSSM(
+        data=data,
+        model="ddm",
+        K=2,
+        switching_params=["v"],
+        pooling=PartialPooling(params=("v", "a")),
+    )
+    idata = model.sample(**SLOW_TEST_SAMPLING, random_seed=SEED, progressbar=False)
+    return model, idata, truth
+
+
+def test_pooled_a_recovers_v_and_a(pooled_a_fit):
+    """Each person's v and a are recovered, with a's spread across people."""
+    _, idata, truth = pooled_a_fit
+    post = idata.posterior
+    assert post["a"].shape[-1:] == (N_PEOPLE,)
+    group = ["v_mu", "v_sigma", "v_gap_mu", "v_gap_sigma", "a_mu", "a_sigma"]
+    group += ["z", "t", "P"]
+    _check(idata, truth, POOLED_A_MAX_RMSE, group, ["v", "a"])
+    # The spread of log a across people: its 90% interval covers the truth's.
+    sigma = post["a_sigma"].values.ravel()
+    lo, hi = np.quantile(sigma, [0.05, 0.95])
+    true_sd = float(np.std(np.log(truth.a[:, 0])))
+    _log.info("a_sigma 90%% interval [%.3f, %.3f]; truth's SD %.3f", lo, hi, true_sd)
+    assert lo < POOLED_A_POPULATION.sd_log_a < hi
