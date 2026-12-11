@@ -227,3 +227,50 @@ def test_switching_a_recovers_v_and_a(switching_a_fit):
     shift = np.log(a[..., 1]) - np.log(a[..., 0])
     rmse = float(np.sqrt(np.mean((shift.mean(axis=(0, 1)) - truth.log_a_shift) ** 2)))
     _log.info("shift RMSE %.3f; true shifts %s", rmse, np.round(truth.log_a_shift, 3))
+
+
+# ---------------------------------------------------------------------------
+# PR 6: pooling z and t, the same in every regime
+# ---------------------------------------------------------------------------
+
+#: PR 6's population: the default one, every spread nonzero, no lapses.
+POOLED_ALL_POPULATION = RecoveryPopulation()
+# Twice the posterior-mean RMSE this fit gave in float64 (v 0.342, a 0.231,
+# z 0.056, t 0.037): a regression guard.  It covered v 10/12, a 10/12, z 4/6
+# and t 5/6, with 2 divergences and R-hat at most 1.010 (group) and 1.007
+# (person); t's largest draw stayed 0.022-0.087 s below each person's fastest
+# RT.  It took 141 s, sharing 4 CPUs with other work.
+POOLED_ALL_MAX_RMSE = {"v": 0.68, "a": 0.46, "z": 0.11, "t": 0.074}
+
+
+@pytest.fixture(scope="module")
+def pooled_all_fit():
+    """Pooled v, a, z and t, v and a switching, on the default population."""
+    data, truth = simulate_rsssm_population(
+        SEED, N_PEOPLE, N_TRIALS, POOLED_ALL_POPULATION
+    )
+    model = RSSSM(
+        data=data,
+        model="ddm",
+        K=2,
+        switching_params=["v", "a"],
+        pooling=PartialPooling(params=("v", "a", "z", "t")),
+    )
+    idata = model.sample(**SLOW_TEST_SAMPLING, random_seed=SEED, progressbar=False)
+    return model, data, idata, truth
+
+
+def test_pooled_all_recovers_v_a_z_and_t(pooled_all_fit):
+    """Each person's v, a, z and t are recovered; t stays below every fastest RT."""
+    _, data, idata, truth = pooled_all_fit
+    post = idata.posterior
+    for name in ("z", "t"):
+        assert post[name].shape[-1:] == (N_PEOPLE,)
+    group = ["v_mu", "v_sigma", "v_gap_mu", "v_gap_sigma", "a_mu", "a_sigma"]
+    group += ["a_shift_mu", "a_shift_sigma", "z_mu", "z_sigma", "t_mu", "t_sigma"]
+    _check(idata, truth, POOLED_ALL_MAX_RMSE, group + ["P"], ["v", "a", "z", "t"])
+    # Divergences cannot show whether t crosses the soft floor (math §8.9).
+    fastest = data.groupby("participant_id")["rt"].min().to_numpy()
+    margin = post["t"].values.max(axis=(0, 1)) - fastest
+    _log.info("largest draw of t minus fastest RT, per person %s", np.round(margin, 4))
+    assert np.all(margin < 0), margin

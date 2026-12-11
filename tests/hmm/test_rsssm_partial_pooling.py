@@ -40,10 +40,10 @@ def panel():
     return make_panel(N_PEOPLE, T_EACH, seed=3)
 
 
-def _model(data, K=2, switching=("v", "a"), pooling=None, **kwargs):
+def _model(data, K=2, switching=("v", "a"), pooling=None, model="ddm", **kwargs):
     return hssm.RSSSM(
         data=data,
-        model="ddm",
+        model=model,
         K=K,
         switching_params=list(switching),
         pooling=pooling if pooling is not None else PartialPooling(params=("v",)),
@@ -436,6 +436,16 @@ def test_sample_passes_nutpie_and_its_jitter(panel, monkeypatch):
             "analytical likelihoods only",
         ),
         ({"v": [0.1, 1.0]}, NotImplementedError, "fixed per regime"),
+        (
+            {"pooling": PartialPooling(params=("v", "z")), "switching": ("v", "z")},
+            NotImplementedError,
+            "same in every regime only",
+        ),
+        (
+            {"pooling": PartialPooling(params=("v", "t")), "switching": ("v", "t")},
+            NotImplementedError,
+            "same in every regime only",
+        ),
         ({"v": {"name": "Normal", "mu": 0, "sigma": 1}}, NotImplementedError, "priors"),
     ],
 )
@@ -456,7 +466,7 @@ def test_pooled_parameter_cannot_be_fixed(panel):
 def test_not_yet_poolable_parameter_raises(panel):
     """Naming a parameter that is not yet poolable raises."""
     with pytest.raises(NotImplementedError, match="cannot be pooled yet"):
-        _model(panel, pooling=PartialPooling(params=("v", "z")))
+        _model(panel, model="ddm_sdv", pooling=PartialPooling(params=("v", "sv")))
 
 
 def test_fixed_p_outlier_vector_is_allowed(panel):
@@ -568,7 +578,7 @@ def _shift_values(gap, log_magnitude):
 @pytest.mark.parametrize("gap", ["lognormal", "halfnormal", "softplus"])
 @pytest.mark.parametrize("direction", ["asc", "desc"])
 def test_switching_a_has_the_shift_of_the_chosen_sign(panel, gap, direction):
-    """log a(n, 1) - log a(n, 0) = s * d(n), with d(n) > 0 for everyone."""
+    """The shift log a(n, 1) - log a(n, 0) = s * d(n) has d(n) > 0 for everyone."""
     model = _switching_a(panel, gap=gap, direction=direction)
     shapes = {rv.name: tuple(rv.shape.eval()) for rv in model.pymc_model.free_RVs}
     assert shapes["a_offset"] == (N_PEOPLE,)
@@ -650,7 +660,7 @@ def test_switching_a_needs_two_regimes(panel):
 
 
 def test_switching_a_priors_can_be_set(panel):
-    """a's shift nodes take `priors=` like the other population nodes."""
+    """The shift nodes of a take `priors=` like the other population nodes."""
     pooling = PartialPooling(
         params=("v", "a"),
         priors={"a_shift_mu": {"name": "Normal", "mu": -1.0, "sigma": 0.5}},
@@ -658,3 +668,185 @@ def test_switching_a_priors_can_be_set(panel):
     model = _model(panel, pooling=pooling)
     rv = model.pymc_model["a_shift_mu"]
     assert float(rv.owner.inputs[-2].eval()) == pytest.approx(-1.0)
+
+
+# ---------------------------------------------------------------------------
+# Pooled z and t, the same in every regime (PR 6)
+# ---------------------------------------------------------------------------
+
+POOL_ALL = ("v", "a", "z", "t")
+
+
+def _pooled_all(data, switching=("v", "a"), **kwargs):
+    pooling = PartialPooling(params=POOL_ALL)
+    return _model(data, switching=switching, pooling=pooling, **kwargs)
+
+
+def _all_values(model, **overrides):
+    """Values of every pooled node, a's shift included, at nonzero offsets."""
+    values = _pooled_values(
+        model,
+        v_mu=0.3,
+        v_gap=1.2,
+        v_offset=np.array([0.5, -1.0, 1.5]),
+        a_mu=0.1,
+        a_sigma=0.2,
+        a_offset=np.array([0.3, -1.0, 0.8]),
+        a_shift_mu=np.log(0.4),
+        a_shift_sigma=0.5,
+        a_shift_offset=np.array([1.0, 0.0, -2.0]),
+        z_mu=0.2,
+        z_sigma=0.3,
+        z_offset=np.array([0.5, -1.0, 1.5]),
+        t_mu=np.log(0.15),
+        t_sigma=0.2,
+        t_offset=np.array([-1.0, 0.5, 0.2]),
+        P=P_FIXED,
+    )
+    values.update(overrides)
+    return values
+
+
+def _person_values(model, values):
+    """Each participant's v, a, z and t at ``values``."""
+    point = _point(model, values)
+    return {
+        name: eval_at_point(model, model.pymc_model[name], point) for name in POOL_ALL
+    }
+
+
+def test_pooled_z_and_t_nodes_shapes_and_support(panel):
+    """Pooled z and t get one value per person, inside (0, 1) and (0, inf)."""
+    model = _pooled_all(panel)
+    shapes = {rv.name: tuple(rv.shape.eval()) for rv in model.pymc_model.free_RVs}
+    for name in ("z", "t"):
+        assert shapes[f"{name}_mu"] == () and shapes[f"{name}_sigma"] == ()
+        assert shapes[f"{name}_offset"] == (N_PEOPLE,)
+        assert name not in shapes and name not in model._regime_params
+    assert model._person_params == frozenset(POOL_ALL)
+    assert {"z_offset", "t_offset"} <= set(model._jitter_names)
+    point = model.pymc_model.initial_point()
+    rng = np.random.default_rng(8)
+    for name in ("z_offset", "t_offset"):
+        point[name] = rng.normal(0.0, 30.0, N_PEOPLE)
+    point["z_mu"], point["t_mu"] = np.array(3.0), np.array(-3.0)
+    z = eval_at_point(model, model.pymc_model["z"], point)
+    t = eval_at_point(model, model.pymc_model["t"], point)
+    assert z.shape == t.shape == (N_PEOPLE,)
+    assert np.all((z > 0) & (z < 1)) and np.all(t > 0)
+    np.testing.assert_allclose(
+        np.log(z / (1 - z)), 3.0 + hierarchy.INIT_SPREAD * point["z_offset"]
+    )
+    np.testing.assert_allclose(
+        np.log(t), -3.0 + hierarchy.INIT_SPREAD * point["t_offset"], rtol=1e-12
+    )
+
+
+def test_pooled_t_starts_below_every_fastest_rt(panel):
+    """Each participant's t starts at 0.025, as under no pooling."""
+    model = _pooled_all(panel)
+    point = model.pymc_model.initial_point()
+    t = eval_at_point(model, model.pymc_model["t"], point)
+    np.testing.assert_allclose(t, hierarchy.INIT_T, rtol=1e-12)
+    fastest = panel.groupby("participant_id")["rt"].min().to_numpy()
+    assert np.all(t < fastest)
+
+
+def test_pooled_z_and_t_zero_offsets_match_global_z_and_t(panel):
+    """At zero offsets z = sigmoid(z_mu) and t = exp(t_mu) for everyone."""
+    pooled = _pooled_all(panel)
+    global_zt = _switching_a(panel)
+    shared = {
+        "a_mu": 0.1,
+        "a_sigma": 0.2,
+        "a_offset": np.array([0.3, -1.0, 0.8]),
+        "a_shift_mu": np.log(0.4),
+        "a_shift_sigma": 0.5,
+        "a_shift_offset": np.array([1.0, 0.0, -2.0]),
+        "P": P_FIXED,
+    }
+    values = _pooled_values(
+        pooled,
+        v_mu=0.3,
+        v_gap=1.2,
+        z_mu=np.log(0.45 / 0.55),
+        z_sigma=0.4,
+        z_offset=np.zeros(N_PEOPLE),
+        t_mu=np.log(0.2),
+        t_sigma=0.3,
+        t_offset=np.zeros(N_PEOPLE),
+        **shared,
+    )
+    global_values = _pooled_values(
+        global_zt, v_mu=0.3, v_gap=1.2, z=0.45, t=0.2, **shared
+    )
+    np.testing.assert_allclose(
+        _hmm_loglik(pooled, values), _hmm_loglik(global_zt, global_values), rtol=1e-12
+    )
+
+
+@pytest.mark.parametrize("p_outlier", [None, [0.05, 0.05]])
+def test_pooled_z_and_t_match_no_pooling_at_the_same_person_values(panel, p_outlier):
+    """Every pooled parameter reaches the emission per participant, with lapses."""
+    lapses = {} if p_outlier is None else {"p_outlier": p_outlier}
+    model = _pooled_all(panel, **lapses)
+    none = _model(panel, pooling="none", **lapses)
+    values = _all_values(model)
+    got = _hmm_loglik(model, values)
+    assert np.isfinite(got)
+    person = _person_values(model, values)
+    want = _hmm_loglik(none, {**person, "P": P_FIXED})
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+def test_lapses_absorb_a_trial_faster_than_t(panel):
+    """With a fixed p_outlier, t past a fastest RT costs a lapse, not the floor."""
+    no_lapse = _pooled_all(panel)
+    lapse = _pooled_all(panel, p_outlier=[0.05, 0.05])
+    fastest = panel.groupby("participant_id")["rt"].min().to_numpy()
+    # Person 0's t sits just past their fastest RT; the others' well below.
+    t_mu = np.log(fastest[0] + 0.01)
+    values = _all_values(no_lapse, t_offset=np.array([0.0, -20.0, -20.0]))
+    values["t_mu"] = t_mu
+    t = _person_values(no_lapse, values)["t"]
+    assert t[0] > fastest[0] and np.all(t[1:] < fastest[1:])
+    below = dict(values, t_mu=np.log(fastest[0] - 0.01))
+    floor_cost = _hmm_loglik(no_lapse, below) - _hmm_loglik(no_lapse, values)
+    lapse_cost = _hmm_loglik(lapse, below) - _hmm_loglik(lapse, values)
+    assert floor_cost > 30.0
+    assert lapse_cost < floor_cost / 2
+
+
+def test_pooled_z_and_t_posthoc_matches_no_pooling(panel):
+    """Post-hoc functions read each participant's z and t from the posterior."""
+    pooled = _pooled_all(panel, switching=("v",))
+    none = _model(panel, switching=("v",), pooling="none")
+    rng = np.random.default_rng(9)
+    post = _posterior(pooled, rng)["posterior"].to_dataset().drop_vars(["a", "z", "t"])
+    shape = (2, 4, N_PEOPLE)
+    post["a"] = (("chain", "draw", "p"), rng.uniform(0.7, 1.2, shape))
+    post["z"] = (("chain", "draw", "p"), rng.uniform(0.4, 0.6, shape))
+    post["t"] = (("chain", "draw", "p"), rng.uniform(0.05, 0.15, shape))
+    idata = xr.DataTree.from_dict({"posterior": post})
+    none_idata = xr.DataTree.from_dict({"posterior": post.copy()})
+    got = pooled.compute_log_likelihood(idata)["log_likelihood"]["obs"].values
+    want = none.compute_log_likelihood(none_idata)["log_likelihood"]["obs"].values
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+    reg = pooled.infer_regimes(idata, n_draws=8, seed=1)
+    reg_none = none.infer_regimes(none_idata, n_draws=8, seed=1)
+    np.testing.assert_array_equal(
+        reg["posterior_regimes"]["regimes"].values,
+        reg_none["posterior_regimes"]["regimes"].values,
+    )
+
+
+def test_pooled_z_and_t_priors_can_be_set(panel):
+    """The nodes of z and t take `priors=`; t_mu starts at log 0.025."""
+    pooling = PartialPooling(
+        params=POOL_ALL, priors={"t_sigma": {"name": "HalfNormal", "sigma": 0.2}}
+    )
+    model = _model(panel, pooling=pooling)
+    rv = model.pymc_model["t_sigma"]
+    assert float(rv.owner.inputs[-1].eval()) == pytest.approx(0.2)
+    point = model.pymc_model.initial_point()
+    np.testing.assert_allclose(point["t_mu"], np.log(hierarchy.INIT_T))
