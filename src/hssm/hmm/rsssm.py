@@ -35,13 +35,14 @@ from ..modelconfig import get_default_model_config
 from ..param.utils import _clamp_default_initval_to_bounds
 from ..plotting import theme
 from .config import RSSSMConfig
-from .hierarchy import PooledBuilder
+from .hierarchy import PooledBuilder, person_log_transition_matrix
 from .likelihoods.builder import PoolingMode, make_hmm_logp_op
 from .likelihoods.emissions import resolve_emission_dist
 from .ordering import resolve_anchor
 from .specs import (
     DirichletInitialDistribution,
     FixedInitialDistribution,
+    LogisticNormalTransitions,
     NoPooling,
     PartialPooling,
     StationaryInitialDistribution,
@@ -828,13 +829,13 @@ class RSSSM(HSSMBase):
         with pm.Model() as model:
             # --- transition matrix P (K, K) ---
             tprior = cfg.transition_prior or StickyDirichlet()
-            alpha = (
-                tprior.concentration(K)
-                if hasattr(tprior, "concentration")
-                else StickyDirichlet().concentration(K)
-            )
-            P = pm.Dirichlet("P", a=alpha, shape=(K, K))
-            log_P = pt.log(P)
+            transition_jitter: list[str] = []
+            if isinstance(tprior, LogisticNormalTransitions):
+                # One P per participant, (N, K, K) (math doc §3.3).
+                log_P, transition_jitter = person_log_transition_matrix(tprior, N, K)
+            else:
+                P = pm.Dirichlet("P", a=tprior.concentration(K), shape=(K, K))
+                log_P = pt.log(P)
 
             # --- initial distribution pi0 (K,) ---
             log_pi0 = self._make_log_pi0(cfg.initial_distribution, K, log_P)
@@ -872,7 +873,7 @@ class RSSSM(HSSMBase):
             # population means of v and its gap); the spreads start at 0.1.
             self._jitter_names = (
                 list(pooled_builder.jitter_names) if pooled_builder else []
-            )
+            ) + transition_jitter
 
             # --- L3 builder: emission + forward + Potential ---
             pooling_mode: PoolingMode = (
@@ -1225,6 +1226,14 @@ class RSSSM(HSSMBase):
             f"Switching parameters: {', '.join(self.switching_params) or 'none'}",
             f"Shared parameters: {', '.join(shared) or 'none'}",
             f"Pooling: {pooling}",
+            "Transition matrix: "
+            + (
+                "one per participant, logistic-normal"
+                if isinstance(
+                    self.model_config.transition_prior, LogisticNormalTransitions
+                )
+                else "global, Dirichlet rows"
+            ),
             "Initial distribution: "
             + _describe_initial_distribution(
                 self.model_config.initial_distribution, self.K
@@ -1349,15 +1358,21 @@ class RSSSM(HSSMBase):
         return self._inference_obj
 
     def _is_hierarchical(self) -> bool:
-        """Return whether the model pools any parameter across participants."""
-        return isinstance(self.model_config.pooling, PartialPooling)
+        """Return whether the model has a population level across participants.
+
+        That is partial pooling, or a transition matrix per participant.
+        """
+        return isinstance(self.model_config.pooling, PartialPooling) or isinstance(
+            self.model_config.transition_prior, LogisticNormalTransitions
+        )
 
     def _resolve_nuts_sampler(self, requested: NutsSampler | None) -> NutsSampler:
         """Return the NUTS implementation ``sample`` runs.
 
-        ``None`` gives nutpie under partial pooling (raising ``ImportError``
-        when it is missing) and numpyro otherwise.  An explicit sampler other
-        than nutpie under partial pooling runs with a warning.
+        ``None`` gives nutpie for a hierarchical model, under partial pooling
+        or with a transition matrix per participant (raising ``ImportError``
+        when it is missing), and numpyro otherwise.  An explicit sampler other
+        than nutpie for a hierarchical model runs with a warning.
         """
         hierarchical = self._is_hierarchical()
         if requested is None:
@@ -1365,15 +1380,16 @@ class RSSSM(HSSMBase):
                 return "numpyro"
             if importlib.util.find_spec("nutpie") is None:
                 raise ImportError(
-                    "Partial pooling samples with nutpie by default, and nutpie "
-                    "is not installed. Install it with `pip install "
+                    "A hierarchical RSSSM (partial pooling, or a transition "
+                    "matrix per participant) samples with nutpie by default, and "
+                    "nutpie is not installed. Install it with `pip install "
                     "'hssm[nutpie]'`, or pass `nuts_sampler=` explicitly to use "
                     "another sampler."
                 )
             return "nutpie"
         if hierarchical and requested != "nutpie":
             _logger.warning(
-                "Sampling a partially pooled RSSSM with nuts_sampler=%r. Its "
+                "Sampling a hierarchical RSSSM with nuts_sampler=%r. Its "
                 "default is nutpie: in the prototype numpyro stalled on the "
                 "hierarchy's funnels at 20 participants, while nutpie converged "
                 "(design doc, math §6). Check the convergence diagnostics.",

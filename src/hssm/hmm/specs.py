@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, fields
-from typing import Any, Literal, Union
+from typing import Any, ClassVar, Literal, Union
 
 import bambi as bmb
 import numpy as np
@@ -90,8 +90,49 @@ class DirichletConcentration:
         return alpha
 
 
+@dataclass
+class LogisticNormalTransitions:
+    """A transition matrix per participant, logistic-normal across participants.
+
+    Each row of participant ``n``'s matrix is the softmax of switch logits
+    taken against the stay entry (math doc §3.3)::
+
+        P[n, j, :] = softmax(l[n, j, :]),  l[n, j, j] = 0,
+        l[n, j, k] = switch_logit_mu[j, k'] + switch_logit_sigma[j] * eps[n, j, k']
+
+    for ``k != j``, where ``k'`` indexes the ``K - 1`` off-diagonal entries of
+    row ``j`` in column order and ``eps`` is standard normal (non-centred).  At
+    K = 2, ``logit P[n, k, k] = -l[n, k, 1 - k]`` is participant ``n``'s
+    persistence in regime ``k``, with an expected dwell time of
+    ``1 / (1 - P[n, k, k])`` trials.
+
+    The default priors are ``switch_logit_mu ~ Normal(-2.303, 1)``, centred at
+    ``log(2 / 20)`` so that at zero spread the matrix is the mean of the
+    default :class:`StickyDirichlet` for any K, and ``switch_logit_sigma ~
+    HalfNormal(0.5)``.  ``priors`` replaces them by node name, as in
+    :class:`PartialPooling`.  The posterior holds each participant's ``P``,
+    shape ``(N, K, K)``.  The spread starts at 0.1.
+    """
+
+    priors: dict[str, Any] = field(default_factory=dict)
+
+    #: The population nodes, whose priors ``priors`` can set.
+    NODES: ClassVar[tuple[str, ...]] = ("switch_logit_mu", "switch_logit_sigma")
+
+    def __post_init__(self) -> None:
+        """Check that ``priors`` names population nodes only."""
+        unknown = sorted(set(self.priors) - set(self.NODES))
+        if unknown:
+            raise ValueError(
+                f"LogisticNormalTransitions.priors sets {unknown}; its population "
+                f"nodes are {list(self.NODES)}."
+            )
+
+
 # CovariateDrivenTransition is the documented v2 hook; not shipped in v1.
-TransitionPriorSpec = Union[StickyDirichlet, DirichletConcentration]
+TransitionPriorSpec = Union[
+    StickyDirichlet, DirichletConcentration, LogisticNormalTransitions
+]
 
 
 # ---------------------------------------------------------------------------
@@ -368,13 +409,16 @@ def resolve_transition_prior(
     """Normalise a user transition-prior input into a spec dataclass.
 
     Accepts ``None`` (sticky-diagonal default), a ``StickyDirichlet`` /
-    ``DirichletConcentration`` instance, a sticky-shorthand dict
+    ``DirichletConcentration`` / ``LogisticNormalTransitions`` instance, a
+    sticky-shorthand dict
     (``{"sticky_diag": ..., "sticky_offdiag": ...}``), or an HSSM-style
     ``{"name": "Dirichlet", "alpha": ...}`` prior dict / ``bmb.Prior``.
     """
     if spec is None:
         return StickyDirichlet()
     if isinstance(spec, (StickyDirichlet, DirichletConcentration)):
+        return spec
+    if isinstance(spec, LogisticNormalTransitions):
         return spec
     if isinstance(spec, bmb.Prior):
         return DirichletConcentration(alpha=_prior_dict_alpha(spec))
