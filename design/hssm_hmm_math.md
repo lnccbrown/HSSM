@@ -523,7 +523,7 @@ Coverage is over 40 values for v, a and P(stay) (20 people × 2 regimes) and 20 
 - **Against the recovery gate as recalibrated** ([hssm_hmm.md §11.3](./hssm_hmm.md#113-gate-numbers): coverage counted over the 3 seeds, RMSE as a geometric mean of the per-seed ratios to no pooling, within 1.10):
   - The target fit (seeds 1–3) passes every block: coverage v 105/120, a 106/120, P(stay) 110/120, z 57/60, t 57/60 (thresholds 100/120 and 48/60, check 13); RMSE ratios v 0.82, a 0.73, z 0.71, t 0.87, P(stay) 0.94 (check 14). Its convergence gates pass on all 3 seeds.
   - The same-sign fit ran on seeds 1 and 4 only, and no pooling only on seeds 1–3, so it cannot be judged in full. Counted over its 2 seeds it covers v 66/80, a 68/80, P(stay) 72/80, z 33/40 and t 36/40, all above the 2-seed thresholds (65/80, 31/40); its seed-1 RMSE ratios are 0.73–0.88. Both seeds pass the convergence gates.
-  - No pooling, judged as Gate 1 ([hssm_hmm.md §11.5](./hssm_hmm.md#pr-1--baseline-for-v--a)), covers v 103/120, a 101/120, z 56/60 and t 58/60, all passing, but seed 3 fails the person ESS gate.
+  - No pooling, judged as Gate 1 ([hssm_hmm.md §11.5](./hssm_hmm.md#pr-1--baseline-for-v--a)), covers v 103/120, a 101/120, z 56/60 and t 58/60, all passing, but seed 3 fails the person ESS gate. This is the spike's stand-in. Today's no pooling, on the PR 1 simulator, fails Gate 1 (§9, decision 22).
 
 ### 8.5 Small v gaps
 
@@ -598,6 +598,20 @@ Each decision with the evidence behind it. [hssm_hmm.md §11](./hssm_hmm.md#11-h
 19. **Recovery is judged over seeds, not per seed** ([hssm_hmm.md §11.3](./hssm_hmm.md#113-gate-numbers)). Coverage is counted over the 3 seeds; a block passes when its count is at least the 1st percentile of Binomial(n, 0.90): 100 of 120 values, 48 of 60 (check 13). RMSE passes when the geometric mean over the 3 seeds of the ratio to no pooling on the same data is at most 1.10; with the spike's seed-to-seed spread, a block truly 10% better than no pooling fails 1.3% of the time and one truly 20% worse passes 17% of the time (check 14). The convergence gates must pass on every seed; a seed that fails only on ESS is first rerun once with 2,000 draws per chain. A recovery failure is confirmed on 2 more seeds, judged over all 5, before any fallback fires, and a fallback model is judged by the same gate. Judged per seed and per block, as before, a calibrated fit passes all three seeds 16.5% of the time (check 12), and the spike's target fit would have failed on every seed; under this rule it passes (§8.4).
 20. **Each PR is judged on a population its model can describe, and only on the blocks it models per person** ([hssm_hmm.md §11.3](./hssm_hmm.md#113-gate-numbers)). A block kept global cannot match 20 different true values: on the PR 1 population, one value per block (per regime for a) has an RMSE floor of 0.049 for z, 0.062 for t and 0.245 for a (0.243 for one a per person in both regimes; check 16), against no pooling's 0.026–0.035, 0.031–0.041 and 0.135–0.179 (§8.3). Global blocks also bias v. ⚠ unverified: fitting each person's v with a, z and t held at population values gave a v RMSE of about 0.3 in a calculation with known regimes, against no pooling's 0.135–0.272; no fit has checked it. So PRs 3–5 run on populations whose spreads are 0 for the blocks they keep global, against no pooling on the same data.
 21. **Label flips are counted against the simulated regime path** (§5), because under a same-sign shift and per-person ordering on v neither a's nor v's sign can show one.
+22. **Gate 1 failed; it is proposed as a reported baseline** (PR 1, #1560). ⚠ Not decided: a maintainer accepts or rejects this. Today's no pooling at target size, on 5 seeds at the simulator's Δt = 1e-4 s:
+    - Seeds 1 and 4 pass every per-seed gate. Seed 2 fails on 2 divergences only.
+    - Seed 3: small-gap person 19 is labelled the swapped way in all 4 chains (balanced accuracy 0.18–0.21), with 16 divergences.
+    - Seed 5: two chains are stuck in a minor swapped mode for small-gap person 5 (a's R-hat 1.65; P's R-hat 1.048).
+    - Coverage over the 5 seeds: v 173/200, a 167/200, z 87/100, t 85/100. a misses its threshold of 170.
+    - No threshold change passes seeds 3 and 5 without switching off the flip gate. Their flipped chains score 0.16–0.21. No person who is near chance fell below 0.4 in 400 person-chains, so the 0.4 margin stays.
+    - There are two mechanisms:
+      - **The global P favours the swap.** Seed 3 person 19's own stay probabilities are ordered against the population's. Their swapped share of the posterior is 0.87 at the population P and 0.17 at their own P. PR 8's per-person P addresses this.
+      - **The labels are ambiguous.** Seed 2 person 19's swapped share is 0.55 at either P. A pooled shift for a addresses this: with the population's own prior on the shift, no small-gap person keeps more than 0.002 of the mass in a swapped mode.
+    - Longer sampling does not help. Fitted alone with P pinned at the population P, at 4 × (2,000 + 2,000), seed 3 person 19 stays swapped in 3 of 4 chains.
+    - The proposal: Gate 1 is reported, not passed, and PR 3 depends on PR 1's simulator and these numbers, not on a pass.
+      - Its RMSEs remain the baseline for the RMSE ratios of PRs 6 and 8. PRs 3–5 fit their own baselines (decision 20).
+      - Gates 2 and 3 are unchanged, flips included.
+      - The review also suggested counting flips in Gates 2 and 3 only among people the model can identify. That is not adopted here.
 
 **Outside this release:** switching t or z; pooling `p_outlier`, or inferring it (switching) under partial pooling; group-level regressions (where bambi re-enters, [hssm_hmm.md §8](./hssm_hmm.md#8-extensibility-where-v2v3-features-plug-in)); covariate-driven switching; a Dirichlet transition hierarchy; leave-one-participant-out with each person's parameters integrated out (it needs PR 7's batched filter and should be validated against exact refits with a k̂ threshold).
 
@@ -621,6 +635,7 @@ Each decision with the evidence behind it. [hssm_hmm.md §11](./hssm_hmm.md#11-h
 | `p_outlier` high under the lapse mixture | Open | 0.079 against 0.05, for one inferred `p_outlier` shared by all regimes and people (one global d, seed 4; §8.9), a form RSSSM rejects. No PR here infers `p_outlier` under partial pooling |
 | LAN emissions under partial pooling | Open | nutpie's JAX backend, or NotImplementedError (PRs 2 and 3) |
 | Results on the `RSSSM` class itself | Open | The spike used a hand-built model with HSSM's emission and recursion; each PR's recovery runs settle it |
+| Gate 1: today's no pooling at target size | Failed (PR 1); reported baseline proposed, not decided | §9, decision 22: seeds 3 and 5 hold swapped labels for one small-gap person each; a covers 167/200 against 170 |
 
 ---
 

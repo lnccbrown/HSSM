@@ -1394,7 +1394,7 @@ flowchart LR
 - **Same-sign shifts when true shifts have both signs:** what they cost, reported by PR 5 on the mixed-sign population.
 - **Gate 3 at a logit spread of 1.0, and on more seeds** (PR 8).
 - **LAN emissions under partial pooling:** nutpie's JAX backend, or `NotImplementedError` (PRs 2 and 3).
-- **Gate 1 for no pooling:** whether today's no pooling meets it at target size (PR 1, §11.5). The spike's stand-in passed its coverage and group gates and missed person ESS on one seed of 3.
+- **Gate 1 for no pooling:** today's no pooling fails it at target size (PR 1, #1560). Seeds 3 and 5 hold swapped labels for one small-gap person each, and a covers 167/200 against 170. No threshold change passes it. A maintainer decides whether it becomes a reported baseline (math §9, decision 22), which lets PR 3 proceed.
 - **Reviewer:** a maintainer, named before any PR is marked ready.
 
 ---
