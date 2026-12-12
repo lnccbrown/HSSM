@@ -311,13 +311,14 @@ def person_log_transition_matrix(
     Row ``j`` of participant ``n``'s matrix is the softmax of switch logits
     against the stay entry: ``l[n, j, j] = 0`` and, for ``k != j``,
     ``l[n, j, k] = switch_logit_mu[j, k'] + switch_logit_sigma[j] *
-    eps[n, j, k']`` (non-centred).  Each participant's ``P`` is exposed as the
-    deterministic ``P``.
+    eps[n, j, k']`` (non-centred), or with ``spec.centered`` ``l[n, j, k] ~
+    Normal(switch_logit_mu[j, k'], switch_logit_sigma[j])`` sampled directly.
+    Each participant's ``P`` is exposed as the deterministic ``P``.
 
     Returns
     -------
     The log transition matrices and the names of the free variables nutpie
-    should jitter (the offsets).
+    should jitter (the offsets, or the centred logits).
     """
     N = n_participants
     mu = _population_node(
@@ -333,8 +334,15 @@ def person_log_transition_matrix(
         shape=(K,),
         initval=np.full(K, INIT_SPREAD),
     )
-    eps = pm.Normal("switch_logit_offset", mu=0.0, sigma=1.0, shape=(N, K, K - 1))
-    switch = mu[None, :, :] + sigma[None, :, None] * eps  # (N, K, K - 1)
+    if spec.centered:
+        jitter = "switch_logit"
+        switch = pm.Normal(
+            jitter, mu=mu[None, :, :], sigma=sigma[None, :, None], shape=(N, K, K - 1)
+        )
+    else:
+        jitter = "switch_logit_offset"
+        eps = pm.Normal(jitter, mu=0.0, sigma=1.0, shape=(N, K, K - 1))
+        switch = mu[None, :, :] + sigma[None, :, None] * eps  # (N, K, K - 1)
     zero = pt.zeros_like(switch[:, 0, :1])  # (N, 1)
     rows = [
         pt.concatenate([switch[:, j, :j], zero, switch[:, j, j:]], axis=-1)
@@ -343,4 +351,4 @@ def person_log_transition_matrix(
     logits = pt.stack(rows, axis=1)  # (N, K, K), 0 on the diagonal
     log_P = logits - pt.logsumexp(logits, axis=-1, keepdims=True)
     pm.Deterministic("P", pt.exp(log_P))
-    return log_P, ["switch_logit_offset"]
+    return log_P, [jitter]

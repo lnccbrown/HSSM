@@ -112,9 +112,19 @@ class LogisticNormalTransitions:
     HalfNormal(0.5)``.  ``priors`` replaces them by node name, as in
     :class:`PartialPooling`.  The posterior holds each participant's ``P``,
     shape ``(N, K, K)``.  The spread starts at 0.1.
+
+    ``centered=True`` samples the switch logits themselves,
+    ``l[n, j, k'] ~ Normal(switch_logit_mu[j, k'], switch_logit_sigma[j])``
+    (free variable ``switch_logit``), instead of the standard-normal offsets
+    (free variable ``switch_logit_offset``).  The model is the same; only the
+    geometry the sampler sees changes.  The centred form suits switch logits
+    that each participant's data pin down well relative to the spread, the
+    non-centred form (the default) logits the data say little about (math
+    doc §6).
     """
 
     priors: dict[str, Any] = field(default_factory=dict)
+    centered: bool = False
 
     #: The population nodes, whose priors ``priors`` can set.
     NODES: ClassVar[tuple[str, ...]] = ("switch_logit_mu", "switch_logit_sigma")
