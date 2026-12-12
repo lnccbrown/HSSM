@@ -93,6 +93,7 @@ def _():
         mo,
         onnx,
         pd,
+        shutil,
         subprocess,
         textwrap,
     )
@@ -224,6 +225,12 @@ def _(mo):
     conversion step finds its two inputs by pattern. A DDM network takes one
     trial at a time: 4 parameters plus `rt` and `choice`, hence
     `--input-shape 6`.
+
+    The listing is printed for LANfactory 0.11. LANfactory 0.12 replaced
+    `torchtrain` and `jaxtrain` with one command, `train --backend torch`
+    (or `--backend jax`), with the same options. With a newer LANfactory,
+    the cell that runs the listing calls the training step under its new
+    name; nothing else changes.
     """)
     return
 
@@ -310,7 +317,15 @@ def _(mo):
 
 
 @app.cell
-def _(CLI_ENV, WORK_DIR, cli_listing, model_card_yaml, subprocess, training_files):
+def _(
+    CLI_ENV,
+    WORK_DIR,
+    cli_listing,
+    model_card_yaml,
+    shutil,
+    subprocess,
+    training_files,
+):
     network_dir = WORK_DIR / "networks" / "lan" / "ddm"
     network_dir.mkdir(parents=True, exist_ok=True)
     (network_dir / "model_card.yaml").write_text(model_card_yaml)
@@ -318,8 +333,13 @@ def _(CLI_ENV, WORK_DIR, cli_listing, model_card_yaml, subprocess, training_file
     assert training_files, "no training data"
     # Never upload from this notebook: the printed listing must stay a dry run.
     assert "--dry-run" in cli_listing, "the CLI listing would upload for real"
+    # LANfactory 0.12 removed `torchtrain`: run the same step under its new name.
+    _listing = cli_listing
+    if shutil.which("torchtrain", path=CLI_ENV["PATH"]) is None:
+        _listing = cli_listing.replace("torchtrain \\", "train --backend torch \\")
+        assert _listing != cli_listing
     cli_run = subprocess.run(
-        ["bash", "-e", "-c", cli_listing],
+        ["bash", "-e", "-c", _listing],
         cwd=WORK_DIR,
         env=CLI_ENV,
         capture_output=True,
