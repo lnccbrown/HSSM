@@ -228,9 +228,9 @@ def _(mo):
 
     The listing is printed for LANfactory 0.11. LANfactory 0.12 replaced
     `torchtrain` and `jaxtrain` with one command, `train --backend torch`
-    (or `--backend jax`), with the same options. With a newer LANfactory,
-    the cell that runs the listing calls the training step under its new
-    name; nothing else changes.
+    (or `--backend jax`), which takes the options used here. With a newer
+    LANfactory, the cell that runs the listing calls the training step under
+    its new name; nothing else changes.
     """)
     return
 
