@@ -122,6 +122,9 @@ exclude = [
     "venv",
     ".venv",
     "notebooks",
+    # Generated from paper/*.py by paper/colab/export.py; the cells are the
+    # paper's listings verbatim, so they are not reformatted.
+    "paper/colab/*.ipynb",
 ]
 
 [tool.ruff.format]
