@@ -576,7 +576,11 @@ def logp_point(args, hssm, jax, base, n):
         ),
         flush=True,
     )
-    write(record, args, f"logp1_{args.model}_{record['device']}_{args.floatx}_N{n}")
+    write(
+        record,
+        args,
+        f"logp1_{args.model}_{record['device']}_{args.floatx}_N{n or 'printed'}",
+    )
 
 
 # ---------------------------------------------------------------- main
