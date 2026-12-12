@@ -624,7 +624,7 @@ def main():
     if args.mode == "fit":
         fit(args, hssm, jax, az, compile_log, base)
     else:
-        for n in args.n_trials:
+        for n in args.n_trials or [None]:  # None: the printed data
             logp_point(args, hssm, jax, dict(base), n)
 
 
