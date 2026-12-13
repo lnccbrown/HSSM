@@ -393,7 +393,6 @@ def test_make_distribution_forwards_choice_only_to_generated_rv(monkeypatch, rv)
     assert captured["expected_obs_dim"] is None
 
 
-@pytest.mark.slow
 def test_apply_param_bounds_to_loglik():
     """Tests the function in separation."""
     logp = np.random.normal(size=1000)
@@ -434,7 +433,6 @@ def test_apply_param_bounds_to_loglik():
     )
 
 
-@pytest.mark.slow
 def test_make_distribution():
     """Check custom distribution logp values and parameter-bound masking."""
 
@@ -550,7 +548,6 @@ def test_make_distribution_applies_declared_ndt_edge_shift(scale, edge):
     np.testing.assert_allclose(result_lapse, expected_lapse, rtol=1e-6)
 
 
-@pytest.mark.slow
 def test_make_distribution_for_supported_model():
     """Check supported-model distribution creation and unsupported-model errors."""
     data = np.zeros((10, 2))
@@ -567,7 +564,6 @@ def test_make_distribution_for_supported_model():
         make_distribution_for_supported_model("unsupported_model")
 
 
-@pytest.mark.slow
 def test_extra_fields(data_ddm):
     """Check extra likelihood fields are forwarded through generated distributions."""
     ones = np.ones(data_ddm.shape[0])

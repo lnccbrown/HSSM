@@ -1,5 +1,4 @@
 import warnings
-from pathlib import Path
 
 import jax
 import numpy as np
@@ -22,11 +21,6 @@ from hssm.distribution_utils.onnx import (
 
 DECIMAL = 4
 hssm.set_floatX("float32")
-
-
-@pytest.fixture
-def fixture_path():
-    return Path(__file__).parent.parent / "fixtures"
 
 
 def test_make_jax_logp_ops(fixture_path):

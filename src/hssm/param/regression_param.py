@@ -8,7 +8,7 @@ import bambi as bmb
 import numpy as np
 import pandas as pd
 from bambi.utils import is_hsgp_term
-from formulae import design_matrices
+from formulae import design_matrices, model_description
 from formulae.matrices import DesignMatrices
 
 from ..link import Link
@@ -513,7 +513,23 @@ class RegressionParam(Param):
         formula = cast("str", self.formula)
         rhs = formula.split("~")[1]
         formula = f"response ~ {rhs}"
-        dm = design_matrices(formula, data=data, extra_namespace=extra_namespace)
+        try:
+            dm = design_matrices(formula, data=data, extra_namespace=extra_namespace)
+        except KeyError as e:
+            # formulae raises a bare KeyError for a term that names no column.
+            # Any other KeyError (e.g. from a function in extra_namespace)
+            # propagates unchanged.
+            missing = e.args[0] if e.args else None
+            if not (
+                isinstance(missing, str)
+                and missing in model_description(formula).var_names
+                and missing not in data.columns
+            ):
+                raise
+            raise ValueError(
+                f"The formula `{self.formula}` for parameter `{self.name}` "
+                f"references {e.args[0]!r}, which is not a column in the data."
+            ) from e
         return dm
 
     def reformat_formula(self):
