@@ -1,2 +1,1 @@
 docs/tutorials/tutorial_bayeux.ipynb
-docs/tutorials/rsssm_sampling_diagnostics.ipynb

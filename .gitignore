@@ -105,4 +105,4 @@ mlruns/
 .cursor/
 .agents/
 mlflow.db
-docs/tutorials/rsssm_diagnostics_runs/
+design/rsssm_diagnostics_runs/
