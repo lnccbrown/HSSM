@@ -35,13 +35,13 @@ from hssm.hmm._recovery import (
     flips_against_truth,
     gate_report,
     judge_gates,
-    label_flips,
     person_draws,
     pooled_recovery_gate,
     posterior_summary,
     recovery_report,
     regime_path_flips,
     seed_verdict,
+    shift_flips_between_chains,
     simulate_regime_paths,
     simulate_rsssm_population,
 )
@@ -656,7 +656,7 @@ def _well_mixed_draws(truth, rng):
     return draws
 
 
-def test_label_flips_need_two_chains_on_opposite_sides():
+def test_shift_flips_between_chains_need_two_chains_on_opposite_sides():
     rng = np.random.default_rng(0)
     C, D = 4, 400
     a = np.empty((C, D, 3, 2))
@@ -670,11 +670,11 @@ def test_label_flips_need_two_chains_on_opposite_sides():
     # Person 2: one chain confident, the others straddle zero (not a flip).
     a[:, :, 2, 1] = 1.0 + 0.3 * rng.standard_normal((C, D))
     a[0, :, 2, 1] += 1.0
-    assert label_flips(a) == [1]
+    assert shift_flips_between_chains(a) == [1]
     # One a shared by everybody is one unit, reported as person 0.
-    assert label_flips(a[:, :, 1, :]) == [0]
+    assert shift_flips_between_chains(a[:, :, 1, :]) == [0]
     with pytest.raises(ValueError, match="shape"):
-        label_flips(a[..., :1])
+        shift_flips_between_chains(a[..., :1])
 
 
 def test_person_draws_broadcasts_global_nodes(small_truth):
@@ -1168,7 +1168,8 @@ def test_shift_intervals_use_the_set_width():
     lo = np.asarray(chain_shift_intervals(x)["lo"])
     np.testing.assert_allclose(lo[:, 0], np.quantile(x[..., 0, 1], 0.05, axis=1))
     assert lo[0, 0] > 0 and np.asarray(chain_shift_intervals(x, 0.99)["lo"])[0, 0] < 0
-    assert label_flips(x) == [0] and label_flips(x, prob=0.99) == []
+    assert shift_flips_between_chains(x) == [0]
+    assert shift_flips_between_chains(x, prob=0.99) == []
     one = x[:1]
     assert flips_against_truth(one, np.array([-0.1]))["flipped"] == [0]
     assert flips_against_truth(one, np.array([-0.1]), prob=0.99)["flipped"] == []
