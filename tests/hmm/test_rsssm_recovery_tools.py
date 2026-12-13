@@ -646,6 +646,16 @@ def small_truth():
     return simulate_rsssm_population(2, 10, 20)[1]
 
 
+def _well_mixed_draws(truth, rng):
+    """Well-mixed draws around ``truth``: v, a, z and t at SD 0.05, P at SD 0.01."""
+    draws = {
+        name: draws_around(getattr(truth, name), 0.05, rng)
+        for name in ("v", "a", "z", "t")
+    }
+    draws["P"] = draws_around(truth.P[0], 0.01, rng)
+    return draws
+
+
 def test_label_flips_need_two_chains_on_opposite_sides():
     rng = np.random.default_rng(0)
     C, D = 4, 400
@@ -709,10 +719,7 @@ def test_recovery_report_counts_coverage_and_rmse(small_truth):
 def test_gate_report_passes_well_mixed_chains_and_flags_failures(small_truth):
     rng = np.random.default_rng(3)
     t = small_truth
-    draws = {
-        name: draws_around(getattr(t, name), 0.05, rng) for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = draws_around(t.P[0], 0.01, rng)
+    draws = _well_mixed_draws(t, rng)
     probs = np.broadcast_to(t.regimes, (4, *t.regimes.shape)).astype(float)
     report = gate_report(
         fit_like(draws),
@@ -945,10 +952,7 @@ def test_posterior_summary_and_99_coverage(small_truth):
 def test_gate_report_keeps_what_other_gate_definitions_need(small_truth):
     rng = np.random.default_rng(7)
     t = small_truth
-    draws = {
-        name: draws_around(getattr(t, name), 0.05, rng) for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = draws_around(t.P[0], 0.01, rng)
+    draws = _well_mixed_draws(t, rng)
     report = gate_report(
         fit_like(draws), t, group_vars=["P"], person_vars=["v", "a", "z", "t"]
     )
@@ -1095,10 +1099,7 @@ def test_gate_report_alone_on_ess_marks_the_seed_for_a_rerun(small_truth):
     """Autocorrelated chains (AR(1), phi 0.8): bulk ESS under 400, R-hat fine."""
     rng = np.random.default_rng(11)
     t = small_truth
-    draws = {
-        name: draws_around(getattr(t, name), 0.05, rng) for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = draws_around(t.P[0], 0.01, rng)
+    draws = _well_mixed_draws(t, rng)
     phi, eps = 0.8, rng.standard_normal((4, 500, 10))
     ar = np.empty_like(eps)
     ar[:, 0] = eps[:, 0]
@@ -1121,10 +1122,7 @@ def test_gate_report_alone_on_ess_marks_the_seed_for_a_rerun(small_truth):
 def test_gate_report_fails_group_rhat_from_one_shifted_chain(small_truth):
     rng = np.random.default_rng(12)
     t = small_truth
-    draws = {
-        name: draws_around(getattr(t, name), 0.05, rng) for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = draws_around(t.P[0], 0.01, rng)
+    draws = _well_mixed_draws(t, rng)
     draws["P"][1] += 0.01  # one chain sits 1 SD away
     report = gate_report(
         fit_like(draws), t, group_vars=["P"], person_vars=["v", "a", "z", "t"]
@@ -1228,10 +1226,7 @@ def test_a_node_the_same_in_both_regimes_is_per_person(small_truth):
 def test_regime_paths_are_checked_and_counted(small_truth):
     rng = np.random.default_rng(18)
     t = small_truth
-    draws = {
-        name: draws_around(getattr(t, name), 0.05, rng) for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = draws_around(t.P[0], 0.01, rng)
+    draws = _well_mixed_draws(t, rng)
     fit = fit_like(draws)
     nodes = {"group_vars": ["P"], "person_vars": ["v", "a", "z", "t"]}
     probs = np.broadcast_to(t.regimes, (4, *t.regimes.shape)).astype(float)
