@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import asdict
+from typing import get_args
 
 import numpy as np
 import pytest
@@ -19,6 +20,7 @@ import xarray as xr
 from scipy.special import expit, logit
 
 from hssm import RSSSM
+from hssm.hmm import LogisticNormalTransitions, PartialPooling
 from hssm.hmm._recovery import (
     DDM_DELTA_T,
     DDM_MAX_T,
@@ -35,6 +37,7 @@ from hssm.hmm._recovery import (
     flips_against_truth,
     gate_report,
     judge_gates,
+    judged_nodes,
     person_draws,
     pooled_recovery_gate,
     posterior_summary,
@@ -45,6 +48,7 @@ from hssm.hmm._recovery import (
     simulate_regime_paths,
     simulate_rsssm_population,
 )
+from hssm.hmm.specs import GapDistribution
 
 from .conftest import draws_around, fit_like
 
@@ -1287,3 +1291,58 @@ def test_rmse_ratio_gate_fails_above_1_10():
     assert worse["blocks"]["v"]["rmse_pass"] is False and worse["pass"] is False
     edge = pooled_recovery_gate([rep(0.22)] * 3, blocks=("v",), baselines=base)
     assert edge["blocks"]["v"]["rmse_pass"] is True and edge["pass"] is True
+
+
+_ALL = ("v", "a", "z", "t")
+
+
+@pytest.mark.parametrize(
+    ("pooling", "person_P"),
+    [
+        *(
+            pytest.param(
+                PartialPooling(params=_ALL, gap=gap), True, id=f"{gap}-person P"
+            )
+            for gap in get_args(GapDistribution)
+        ),
+        pytest.param(
+            PartialPooling(params=("v", "a")), False, id="v a pooled-shared P"
+        ),
+        pytest.param("none", False, id="none-shared P"),
+        pytest.param("full", True, id="full-person P"),
+    ],
+)
+def test_every_free_node_but_the_offsets_is_judged(panel, pooling, person_P):
+    """``judged_nodes`` judges every free node of a built model but the offsets.
+
+    A population node the model creates outside ``POPULATION_NODES`` would go
+    unjudged by the recovery gates.
+    """
+    model = RSSSM(
+        data=panel,
+        model="ddm",
+        K=K,
+        switching_params=["v", "a"],
+        pooling=pooling,
+        transition_prior=LogisticNormalTransitions() if person_P else None,
+    ).pymc_model
+    # One draw of every node at the node's rank: judged_nodes reads only the
+    # names and the ranks.
+    posterior = xr.Dataset(
+        {
+            var.name: (
+                ("chain", "draw", *(f"{var.name}_{i}" for i in range(var.ndim))),
+                np.zeros((1, 1) + (1,) * var.ndim),
+            )
+            for var in [*model.free_RVs, *model.deterministics]
+        }
+    )
+    partial = isinstance(pooling, PartialPooling)
+    group, person = judged_nodes(
+        "partial" if partial else pooling,
+        posterior,
+        pooling.params if partial else None,
+    )
+    free = {rv.name for rv in model.free_RVs if not rv.name.endswith("_offset")}
+    assert free <= set(group) | set(person)
+    assert set(group) & set(person) == set()
