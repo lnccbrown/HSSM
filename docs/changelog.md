@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.8.0
+
+#### Dependency changes:
+
+1. **New optional extra `nutpie`** (`nutpie>=0.16.10,<1`, the bounds of PyMC's own `nutpie` extra) for the nutpie NUTS sampler: `sampler="nutpie"` in `HSSM.sample`, `nuts_sampler="nutpie"` in `RSSSM.sample` (towards #957). The `dev` group installs it, so the tests and notebook checks run with it. Side effect: with nutpie installed, PyMC can run a `pm.sample()` call that leaves `nuts_sampler` unset on nutpie instead of its own NUTS. It does so when NUTS samples every variable, `init="auto"` and PyTensor's linker is Numba (its default) or JAX, among other conditions (see `pymc.sample`). `HSSM.sample` and `RSSSM.sample` always pass their sampler, so their default samplers do not change (`HSSM.sample(sampler="nutpie")` now leaves `init` at `"auto"` rather than `"adapt_diag"`: nutpie ignores it, and PyMC warned on every call); the bare `pm.sample` calls in the PyMC tutorial and the scenic-route tutorial now pass `nuts_sampler="pymc"` to keep PyMC's sampler. A likelihood that runs in JAX, such as a LAN on the JAX backend, runs on nutpie's JAX backend when `sample()` also gets `backend="jax"`: `sample(sampler="nutpie", backend="jax")` for `HSSM`, `sample(nuts_sampler="nutpie", backend="jax")` for `RSSSM`. On nutpie's default Numba backend it runs in Numba's object mode, which sampled at half the speed in a 200-trial check and took longer to compile.
+
 ### 0.7.0
 
 This version includes the following changes:
@@ -10,11 +16,11 @@ This version includes the following changes:
 
 3. **`plot_quantile_probability` and `RSSSM.plot_regime_recovery` follow the design system; `hssm.plotting.plot_style()` themes other plots** (closes #1551). The quantiles take ordered colors from the design-system wave, dark purple to `plot-observed` blue, instead of seaborn's default palette (pass `palette=` to choose others). The regimes take evenly spaced wave colors instead of Matplotlib's default cycle, and the true regime sequence is drawn in ink instead of black. Both, like `plot_predictive` and `plot_model_cartoon`, draw the figures they create in the HSSM theme. The new `hssm.plotting.plot_style()` block applies the same theme to other plots, such as ArviZ's: `with hssm.plotting.plot_style(): azp.plot_trace_dist(idata)`. Figures made inside the block keep the theme when a notebook draws them after the cell; figures made before or after it, and the global Matplotlib style, are unchanged. It sets fonts, text and axis colors, not series colors.
 
+4. **A formula that names a missing column raises a `ValueError` naming the parameter** (#1558, closes #1244). When a regression formula such as `v ~ 1 + x` refers to a column that is not in the data, `HSSM(...)` now raises a `ValueError` that names the formula, the parameter (`v`) and the missing column (`'x'`). It used to raise formulae's bare pandas `KeyError: 'x'`, which did not say which formula was wrong. A `KeyError` raised by a function in `extra_namespace` still propagates unchanged.
+
 #### Dependency changes:
 
 1. **New optional extra `inspect`** (`lanfactory>=0.12.0`, which depends on torch) for the network-inspection plots (#1505). It is not installed by default or by the `dev` group.
-
-2. **New optional extra `nutpie`** (`nutpie>=0.16.10,<1`, the bounds of PyMC's own `nutpie` extra) for the nutpie NUTS sampler: `sampler="nutpie"` in `HSSM.sample`, `nuts_sampler="nutpie"` in `RSSSM.sample` (towards #957). The `dev` group installs it, so the tests and notebook checks run with it. Side effect: with nutpie installed, PyMC can run a `pm.sample()` call that leaves `nuts_sampler` unset on nutpie instead of its own NUTS. It does so when NUTS samples every variable, `init="auto"` and PyTensor's linker is Numba (its default) or JAX, among other conditions (see `pymc.sample`). `HSSM.sample` and `RSSSM.sample` always pass their sampler, so their default samplers do not change (`HSSM.sample(sampler="nutpie")` now leaves `init` at `"auto"` rather than `"adapt_diag"`: nutpie ignores it, and PyMC warned on every call); the bare `pm.sample` calls in the PyMC tutorial and the scenic-route tutorial now pass `nuts_sampler="pymc"` to keep PyMC's sampler. A likelihood that runs in JAX, such as a LAN on the JAX backend, runs on nutpie's JAX backend when `sample()` also gets `backend="jax"`: `sample(sampler="nutpie", backend="jax")` for `HSSM`, `sample(nuts_sampler="nutpie", backend="jax")` for `RSSSM`. On nutpie's default Numba backend it runs in Numba's object mode, which sampled at half the speed in a 200-trial check and took longer to compile.
 
 ### 0.6.0
 
