@@ -24,50 +24,27 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 from pathlib import Path
 
 import arviz as az
-import jax
 import numpy as np
 import nutpie
 import pandas as pd
-import pytensor
 import pytest
 
-import hssm
 from hssm import RSSSM
 
 from .conftest import TUTORIAL_TRUE_PARAMS, compiled_mode, python_vm
+
+# The checks compare at float64 precision, and the slow tests' RMSE bounds were
+# measured there; tutorial_fit pins float64 for its module-scoped fit.
+pytestmark = pytest.mark.usefixtures("pin_float64")
 
 _logger = logging.getLogger(__name__)
 
 N_DRAWS = 20
 N_CHAINS = 2
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _float64():
-    """Build and sample this module's models in float64, then restore the state.
-
-    pytest imports every test module before it runs any, and several call
-    ``hssm.set_floatX("float32")`` at import, so in a full run the models here
-    would otherwise be float32 (as ``tests/addm/conftest.py`` explains). The
-    checks compare at float64 precision, and the slow tests' RMSE bounds were
-    measured there. Module-scoped, so it is in place before ``tutorial_fit``.
-    """
-    prev_floatx = pytensor.config.floatX
-    prev_x64 = jax.config.jax_enable_x64
-    prev_flags = os.environ.get("PYTENSOR_FLAGS")
-    hssm.set_floatX("float64", update_jax=True)
-    yield
-    pytensor.config.floatX = prev_floatx
-    jax.config.update("jax_enable_x64", prev_x64)
-    if prev_flags is None:
-        os.environ.pop("PYTENSOR_FLAGS", None)
-    else:
-        os.environ["PYTENSOR_FLAGS"] = prev_flags
 
 
 @pytest.fixture
@@ -303,7 +280,7 @@ def posterior_summary(idata) -> pd.DataFrame:
 
 
 @pytest.fixture(scope="module")
-def tutorial_fit():
+def tutorial_fit(pin_float64_module):
     """Fit the tutorial model once with nutpie, shared by the slow tests."""
     model = tutorial_fit_model(load_tutorial_fit_data())
     return model.sample(
