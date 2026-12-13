@@ -25,6 +25,9 @@ from .specs import (
     TransitionPriorSpec,
     UniformInitialDistribution,
     resolve_initial_distribution,
+    resolve_ordering,
+    resolve_pooling,
+    resolve_transition_prior,
 )
 
 if TYPE_CHECKING:
@@ -119,12 +122,18 @@ class RSSSMConfig(BaseModelConfig):
         """Validate the regime-switching configuration."""
         if self.K < 2:
             raise ValueError(f"K must be >= 2, got K={self.K}.")
-        # A hand-built config may hold a shorthand such as "stationary".  It is
-        # resolved here, where both construction paths meet, so that a bad value
-        # fails now, not once the data have been checked and padded.
+        # A hand-built config may hold shorthands such as "stationary", "none" or
+        # a sticky dict.  They are resolved here, where both construction paths
+        # meet, so that a bad value fails now, not once the data have been
+        # checked and padded, and so that a string `pooling` is never mistaken
+        # for full pooling by the `isinstance` dispatch in the model builder.
         self.initial_distribution = resolve_initial_distribution(
             self.initial_distribution
         )
+        self.pooling = resolve_pooling(self.pooling)
+        self.ordering = resolve_ordering(self.ordering)
+        if self.transition_prior is not None:
+            self.transition_prior = resolve_transition_prior(self.transition_prior)
         # The emission is always resolved from the SSM model, so it is required —
         # and it is checked first because `list_params` is derived from it.
         if self.model is None:
