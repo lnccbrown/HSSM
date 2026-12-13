@@ -314,7 +314,7 @@ def _(TIMINGS, mo, time):
     mo.md(r"""
     ## 4. Train the network and export it to ONNX
 
-    LANfactory's Python API does what the `torchtrain` and `transform-onnx`
+    LANfactory's Python API does what the `train` and `transform-onnx`
     commands of the LANfactory section do: it splits the files into
     training and validation sets, builds a small feedforward network, and
     trains it to predict the KDE log-likelihoods. LANfactory's default LAN

@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 INSTALL = '%pip install -q "hssm==0.6.0" "ssm-simulators==0.17.1" marimo'
 # Packages only some notebooks need (PyPI names).
-EXTRAS = {"05": "zeus-mcmc", "07": '"lanfactory==0.11.0"', "09": '"lanfactory==0.11.0"'}
+EXTRAS = {"05": "zeus-mcmc", "07": '"lanfactory==0.12.0"', "09": '"lanfactory==0.12.0"'}
 
 for source in sorted(HERE.parent.glob("[0-9]*.py")):
     target = HERE / f"{source.stem}.ipynb"

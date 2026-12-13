@@ -21,7 +21,7 @@ Run from the repository root::
 The command-line tools expose no seed for simulation noise, file shuffling
 or weight initialisation, so the toy network, and the posterior fitted with
 it, vary slightly between runs. On macOS keep ``TMPDIR`` short (the default
-is fine): ``torchtrain``'s DataLoader worker talks to its parent over a Unix
+is fine): the DataLoader worker of ``train`` talks to its parent over a Unix
 socket created in ``TMPDIR`` and hangs silently when the path is longer than
 the 104-byte socket limit.
 """
@@ -93,7 +93,6 @@ def _():
         mo,
         onnx,
         pd,
-        shutil,
         subprocess,
         textwrap,
     )
@@ -178,7 +177,7 @@ def _(mo):
     (`lanfactory/cli/config_network_training_lan.yaml`): one architecture
     instead of a sweep over six, and a few epochs instead of 20.
     `TRAINING_DATA_FOLDER` has to be in the file even though the command
-    line sets the folder; without it `torchtrain` stops with a `KeyError`.
+    line sets the folder; without it `train` stops with a `KeyError`.
     """)
     return
 
@@ -221,24 +220,22 @@ def _(mo):
 
     ### Listing: train, convert to ONNX, upload (`lst:LANFactory-cli`)
 
-    `torchtrain` names every file it writes with a fresh run id, so the
+    `train` names every file it writes with a fresh run id, so the
     conversion step finds its two inputs by pattern. A DDM network takes one
     trial at a time: 4 parameters plus `rt` and `choice`, hence
     `--input-shape 6`.
 
-    The listing is printed for LANfactory 0.11. LANfactory 0.12 replaced
-    `torchtrain` and `jaxtrain` with one command, `train --backend torch`
-    (or `--backend jax`), which takes the options used here. With a newer
-    LANfactory, the cell that runs the listing calls the training step under
-    its new name; nothing else changes.
+    The listing needs LANfactory 0.12 or newer. Up to version 0.11 the
+    training step was two commands, `torchtrain` and `jaxtrain`, with the
+    options used here.
     """)
     return
 
 
 @app.cell
 def _():
-    cli_listing = r"""# Network Training (for JAX: jaxtrain, then transform-jax-onnx)
-torchtrain \
+    cli_listing = r"""# Network Training (for JAX: --backend jax, then transform-jax-onnx)
+train --backend torch \
     --config-path ./my_config.yaml \
     --training-data-folder ./data/training_data/lan/training_data_n_samples_2000_dt_0.001/ddm \
     --networks-path-base ./networks
@@ -322,7 +319,6 @@ def _(
     WORK_DIR,
     cli_listing,
     model_card_yaml,
-    shutil,
     subprocess,
     training_files,
 ):
@@ -333,13 +329,8 @@ def _(
     assert training_files, "no training data"
     # Never upload from this notebook: the printed listing must stay a dry run.
     assert "--dry-run" in cli_listing, "the CLI listing would upload for real"
-    # LANfactory 0.12 removed `torchtrain`: run the same step under its new name.
-    _listing = cli_listing
-    if shutil.which("torchtrain", path=CLI_ENV["PATH"]) is None:
-        _listing = cli_listing.replace("torchtrain \\", "train --backend torch \\")
-        assert _listing != cli_listing
     cli_run = subprocess.run(
-        ["bash", "-e", "-c", _listing],
+        ["bash", "-e", "-c", cli_listing],
         cwd=WORK_DIR,
         env=CLI_ENV,
         capture_output=True,
@@ -482,9 +473,11 @@ def _(mo):
       The listing prints `--dry-run`: `franklab/HSSM` already holds a
       `ddm.onnx`, so a real upload there is refused without
       `--overwrite-root`.
-    - JAX: the first comment named `jaxtrain` as a drop-in replacement, but
-      its weights need `transform-jax-onnx`; `transform-onnx` reads PyTorch
-      state dicts only.
+    - Training: LANfactory 0.12 merged `torchtrain` and `jaxtrain` into
+      `train --backend torch` and `train --backend jax`.
+    - JAX: the first comment named the JAX training command as a drop-in
+      replacement, but its weights need `transform-jax-onnx`;
+      `transform-onnx` reads PyTorch state dicts only.
     - Model card: `usage_example:` instead of a `usage:` block, which
       LANfactory ignored.
     """)
