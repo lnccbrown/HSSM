@@ -21,8 +21,11 @@ from hssm import RSSSM
 from hssm.hmm import (
     AutoOrdering,
     DirichletInitialDistribution,
+    LogisticNormalTransitions,
     NoOrdering,
+    NoPooling,
     OrderByParam,
+    PartialPooling,
     RSSSMConfig,
     StickyDirichlet,
 )
@@ -358,6 +361,47 @@ def test_config_path_keeps_user_bounds(small_single_participant):
     m = RSSSM(data=small_single_participant, model_config=cfg)
     assert m.bounds["z"] == (0.4, 0.6)
     assert m.bounds["a"] == (0.0, np.inf)  # still filled from the registry
+
+
+def test_config_path_resolves_pooling_ordering_and_transition_shorthands():
+    """A hand-built config resolves the shorthands the granular path accepts.
+
+    The model builder dispatches on the spec classes, so an unresolved string
+    `pooling` used to fall through to full pooling without a warning.
+    """
+    cfg = RSSSMConfig(
+        model_name="rsssm_ddm",
+        model="ddm",
+        K=2,
+        switching_params=["v"],
+        pooling="none",
+        ordering="none",
+        transition_prior={"sticky_diag": 30.0, "sticky_offdiag": 2.0},
+    )
+    m = RSSSM(data=make_panel(3, 40), model_config=cfg)
+    assert isinstance(m.model_config.pooling, NoPooling)
+    assert isinstance(m.model_config.ordering, NoOrdering)
+    assert m.model_config.transition_prior == StickyDirichlet(diag=30.0, offdiag=2.0)
+    # No pooling: every participant has their own a, not one shared value.
+    assert tuple(m.pymc_model["a"].shape.eval()) == (3,)
+
+
+@pytest.mark.parametrize(
+    ("pooling", "match"),
+    [("partial", "PartialPooling"), ("bogus", "Unknown pooling option")],
+)
+def test_config_path_rejects_bad_pooling_strings(
+    small_single_participant, pooling, match
+):
+    cfg = RSSSMConfig(
+        model_name="rsssm_ddm",
+        model="ddm",
+        K=2,
+        switching_params=["v"],
+        pooling=pooling,
+    )
+    with pytest.raises(ValueError, match=match):
+        RSSSM(data=small_single_participant, model_config=cfg)
 
 
 @pytest.mark.parametrize(
@@ -1141,8 +1185,10 @@ def test_build_under_float32(small_single_participant):
 
     `hssm.set_floatX("float32")` makes every RV float32, and PyMC refuses to
     store a float64 start in one ("cannot store a value of dtype float64").
-    Both seeded-vector paths are exercised: the anchor grid (`v`), the
-    per-parameter safe seed (`t`), and the no-pooling `(N, K)` broadcast.
+    Every seeded-vector path is exercised: the anchor grid (`v`), the
+    per-parameter safe seed (`t`), the no-pooling `(N, K)` broadcast, and, under
+    partial pooling with a transition matrix per participant, the spreads of the
+    regime increments and `switch_logit_sigma`.
     """
     import pytensor
 
@@ -1165,6 +1211,16 @@ def test_build_under_float32(small_single_participant):
             participant_col="participant_id",
         )
         assert _logp_finite(m_np)
+        m_pp = RSSSM(
+            data=make_panel(3, 25),
+            model="ddm",
+            K=2,
+            switching_params=["v", "a"],
+            pooling=PartialPooling(params=("v", "a", "z", "t")),
+            transition_prior=LogisticNormalTransitions(),
+            participant_col="participant_id",
+        )
+        assert _logp_finite(m_pp)
     finally:
         hssm.set_floatX(prev_floatx, update_jax=True)
 

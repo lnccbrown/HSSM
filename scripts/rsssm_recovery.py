@@ -42,7 +42,9 @@ JAX's CPU device count is set to ``--chains`` before JAX starts (unless
 the report records the device count and numpyro's chain method, which change
 the draws for a given seed.
 
-Not part of the CI suite: a target-size fit takes about 15-30 min on 4 CPUs.
+Not part of the CI suite: on 4 CPUs a target-size fit of the release model (v,
+a, z and t pooled, a transition matrix per person) takes about 45-50 min
+(Part 7 of ``docs/tutorials/rsssm_sampling_diagnostics.ipynb``).
 The pytest slow tests fit the same population at a small size
 (``tests/hmm/test_rsssm_recovery.py``).
 """
@@ -169,20 +171,18 @@ def _versions() -> dict[str, str]:
     return out
 
 
-def _sampler_info(chains: int, model=None, requested: str | None = None):
+def _sampler_info(chains: int, model, requested: str | None = None):
     """Return the sampler and what decides its draws besides the seed."""
     import jax
 
     devices = jax.local_device_count()
     parallel = chains > 1 and devices >= chains
-    name = requested
-    if model is not None:
-        name = model._resolve_nuts_sampler(requested)
-    shown = name or "numpyro"
+    name = model._resolve_nuts_sampler(requested)
+    shown = name
     if requested is None:
         shown += " (RSSSM.sample default)"
     info: dict[str, Any] = {"nuts_sampler": shown}
-    if (name or "numpyro") == "numpyro":
+    if name == "numpyro":
         info["jax_local_device_count"] = devices
         info["chain_method"] = "parallel" if parallel else "sequential"
     info["jax_enable_x64"] = bool(jax.config.jax_enable_x64)
@@ -193,49 +193,6 @@ def data_hash(data) -> str:
     """Return the SHA-256 of the simulated data's columns, as float64."""
     values = np.ascontiguousarray(data[_DATA_COLUMNS].to_numpy(dtype=float))
     return hashlib.sha256(values.tobytes()).hexdigest()
-
-
-#: Population nodes of partial pooling and of a transition matrix per person
-#: (those of the fitted model are judged).
-_POPULATION_NODES = [
-    f"{name}_{part}"
-    for name in ("v", "v_gap", "a", "a_shift", "z", "t", "switch_logit")
-    for part in ("mu", "sigma")
-]
-
-
-def _nodes(pooling: str, posterior, pooled=None) -> tuple[list[str], list[str]]:
-    """Return the group- and person-level nodes judged under ``pooling``.
-
-    Under no pooling the nodes shared by everybody are the transition matrix
-    ``P`` and, when it is estimated, the initial distribution ``pi0``; under
-    full pooling every node is shared. Under partial pooling the pooled
-    parameters are judged per person, and the population nodes and the
-    parameters kept global as group-level nodes. A transition matrix per
-    person (``--transitions logistic-normal``) is judged per person under
-    every pooling, with its population nodes at the group level, and so is
-    a ``pi0`` per person (the stationary start of each person's ``P``); a
-    single ``pi0`` is judged at the group level. Only nodes in ``posterior``
-    are judged: a fixed parameter has no node.
-    """
-    # A transition matrix per person is (chain, draw, N, K, K); a pi0 per
-    # person is (chain, draw, N, K).
-    person_P = "P" in posterior and posterior["P"].ndim == 5
-    person_pi0 = "pi0" in posterior and posterior["pi0"].ndim == 4
-    shared = [] if person_P else ["P"]
-    if "pi0" in posterior and not person_pi0:
-        shared.append("pi0")
-    person_shared = (["P"] if person_P else []) + (["pi0"] if person_pi0 else [])
-    params = [p for p in ("v", "a", "z", "t") if p in posterior]
-    population = [n for n in _POPULATION_NODES if n in posterior]
-    if pooling == "none":
-        return population + shared, params + person_shared
-    if pooling == "partial":
-        pooled = list(pooled or [])
-        kept_global = [p for p in params if p not in pooled]
-        person = [p for p in params if p in pooled] + person_shared
-        return population + kept_global + shared, person
-    return population + params + shared, person_shared
 
 
 def _chain_regime_probs(model, idata, n_draws: int, seed: int) -> np.ndarray:
@@ -269,8 +226,9 @@ def _regime_recovery(probs: np.ndarray, truth, seconds: float) -> dict[str, Any]
 def _loglik_and_loo(model, idata, n_draws: int) -> dict[str, Any]:
     """Run ``compute_log_likelihood`` once, on a thinned posterior, then LOO.
 
-    The per-trial log-likelihood loops over draws in NumPy, so it runs on
-    about ``n_draws`` draws, every ``thin_step``-th draw of each chain.
+    The per-trial log-likelihood is compiled and batched over draws and
+    participants; it runs on about ``n_draws`` draws, every ``thin_step``-th
+    draw of each chain.
     ArviZ judges Pareto k against ``good_k = min(1 - 1/log10(S), 0.7)`` for
     S draws (0.5 at S = 100), which the report keeps with its warning flag.
     """
@@ -405,12 +363,12 @@ def _tag(args: argparse.Namespace, seed: int) -> str:
 
 def _judge(model, idata, truth, args, seed) -> tuple[dict, dict, list]:
     """Return the gate report, the regime recovery and the regime paths."""
-    from hssm.hmm._recovery import gate_report
+    from hssm.hmm._recovery import gate_report, judged_nodes
 
     t0 = time.time()
     probs = _chain_regime_probs(model, idata, args.regime_draws, seed)
     regime = _regime_recovery(probs, truth, time.time() - t0)
-    group_vars, person_vars = _nodes(
+    group_vars, person_vars = judged_nodes(
         args.pooling, idata["posterior"].to_dataset(), getattr(args, "pooled", None)
     )
     report = gate_report(
@@ -682,6 +640,9 @@ def summarize(paths: list[Path], baseline_paths: list[Path] | None = None) -> st
     """
     from hssm.hmm._recovery import GATE_THRESHOLDS, pooled_recovery_gate
 
+    flip_min = GATE_THRESHOLDS["flip_balanced_accuracy_min"]
+    few = GATE_THRESHOLDS["few_trials_per_regime"]
+    interval = 100 * GATE_THRESHOLDS["interval_prob"]
     by_seed = _load_reports(paths, "reports")
     reps = list(by_seed.values())
     person_vars = reps[0]["report"]["person_vars"]
@@ -732,8 +693,9 @@ def summarize(paths: list[Path], baseline_paths: list[Path] | None = None) -> st
                 "group ESS min, bulk / tail",
                 "person ESS min, bulk / tail",
                 "person R-hat max",
+                # The report's key names 1.02 (gates.py), so the label does too.
                 "person values > 1.02",
-                "flips (balanced accuracy < 0.4)",
+                f"flips (balanced accuracy < {flip_min:g})",
                 "per-seed gates",
             ]
         ),
@@ -817,8 +779,8 @@ def summarize(paths: list[Path], baseline_paths: list[Path] | None = None) -> st
     if global_rows:
         lines += [
             "",
-            "Blocks kept global: posterior mean [90% interval] per regime, against "
-            "the truth's mean (SD over people).",
+            f"Blocks kept global: posterior mean [{interval:g}% interval] per regime, "
+            "against the truth's mean (SD over people).",
             "",
             _row(["block", *(f"seed {r['seed']}" for r in reps)]),
             "| --- " * (1 + len(reps)) + "|",
@@ -844,7 +806,7 @@ def summarize(paths: list[Path], baseline_paths: list[Path] | None = None) -> st
                 "seed",
                 "regime path flipped (chain: people)",
                 "not judged (a regime never visited)",
-                "fewer than 10 trials in a regime",
+                f"fewer than {few:g} trials in a regime",
                 "a: chains disagree",
                 "a: sign against the truth",
                 "small-gap people",
@@ -883,6 +845,10 @@ def balanced_accuracy_table(paths: list[Path]) -> str:
 
     Reports without regime paths are left out, with a note.
     """
+    from hssm.hmm._recovery import GATE_THRESHOLDS
+
+    flip_min = GATE_THRESHOLDS["flip_balanced_accuracy_min"]
+    few = GATE_THRESHOLDS["few_trials_per_regime"]
     by_seed = _load_reports(paths, "reports")
     reps = [r for r in by_seed.values() if r["report"].get("regime_paths")]
     skipped = [r["seed"] for r in by_seed.values() if r not in reps]
@@ -906,13 +872,13 @@ def balanced_accuracy_table(paths: list[Path]) -> str:
                     cells.append("–" + mark)
                     continue
                 x = f"{acc[n]:.2f}" + mark
-                cells.append(f"**{x}**" if acc[n] < 0.4 else x)
+                cells.append(f"**{x}**" if acc[n] < flip_min else x)
         lines.append(_row(cells))
     lines += [
         "",
-        "\\* small-gap person; † fewer than 10 simulated trials in a regime; "
-        "–: not judged (a regime never visited); bold: below 0.4 (flipped in that "
-        "chain).",
+        f"\\* small-gap person; † fewer than {few:g} simulated trials in a regime; "
+        f"–: not judged (a regime never visited); bold: below {flip_min:g} (flipped "
+        "in that chain).",
     ]
     if note:
         lines += ["", note]
