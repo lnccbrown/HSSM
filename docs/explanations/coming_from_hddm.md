@@ -135,7 +135,9 @@ several free centered owners produce a likelihood ridge.
 - **Priors.** For `ddm`, `ddm_sdv`, and `full_ddm`, HSSM's default priors on
   regression terms are derived from HDDM's — the settings are carried in
   `hssm.prior` under names like `HDDM_MU` and `HDDM_SIGMA` — so a regression
-  model on these families starts from familiar ground. For safe common-intercept
+  model on these families starts from familiar ground. The intercept priors of
+  `sz` and `st` have half the scale they had up to HSSM 0.6.0, because
+  `full_ddm` reads the two as half-widths. For safe common-intercept
   priors, an omitted link, `"identity"`, `bambi.Link("identity")`, and
   `hssm.Link("identity")` are equivalent: each keeps the intercept on the
   response scale and uses the HDDM-derived prior. A unique generated unmatched
