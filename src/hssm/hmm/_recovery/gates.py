@@ -45,9 +45,12 @@ so the values a report shows are the values it applied.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 import numpy as np
+
+from ..hierarchy import POOLABLE_SUPPORT, population_node_names
+from ..specs import GapDistribution, LogisticNormalTransitions
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -288,12 +291,16 @@ def convergence_report(
     )
 
 
-#: Population nodes of partial pooling and of a transition matrix per person;
-#: :func:`judged_nodes` judges those the fitted model has.
-POPULATION_NODES: tuple[str, ...] = tuple(
-    f"{name}_{part}"
-    for name in ("v", "v_gap", "a", "a_shift", "z", "t", "switch_logit")
-    for part in ("mu", "sigma")
+#: Population nodes of partial pooling, under every gap distribution, and of a
+#: transition matrix per person; :func:`judged_nodes` judges those the fitted
+#: model has. The names come from the model code, so a new node is judged.
+POPULATION_NODES: tuple[str, ...] = (
+    *dict.fromkeys(
+        name
+        for gap in get_args(GapDistribution)
+        for name in population_node_names(tuple(POOLABLE_SUPPORT), ["v", "a"], gap)
+    ),
+    *LogisticNormalTransitions.NODES,
 )
 
 
