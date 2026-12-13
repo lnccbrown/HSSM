@@ -8,10 +8,16 @@ the population nodes and a standard-normal offset (math doc §3.2).
 - ``v`` (the ordering anchor) is ordered per participant by construction:
   ``v(n, 0) = v_mu + v_sigma * eps`` and each later regime adds a positive gap
   (subtracts it, for a descending order) drawn from the gap's own population.
+  The default, ``gap="truncated"``, draws the gaps from ``N(v_gap_mu,
+  v_gap_sigma)`` truncated at zero, through its quantile function: each
+  offset maps one-to-one onto a positive gap, and a participant's regimes may
+  coincide in the limit of a very negative offset (math doc §3.2 and §9).
 - ``a`` the same in every regime: ``log a(n) = a_mu + a_sigma * eps``.
 - ``a`` switching (K = 2): a baseline ``b(n)`` as above plus a centred shift,
-  ``log a(n, k) = b(n) + c_k * s * d(n)`` with ``c = (-1/2, +1/2)``, the fixed
-  direction ``s`` and a positive magnitude ``d(n)`` from the gap distribution.
+  ``log a(n, k) = b(n) + c_k * s * d(n)`` with ``c = (-1/2, +1/2)`` and the
+  direction ``s``.  Under ``gap="truncated"`` the shift ``d(n) = a_shift_mu +
+  a_shift_sigma * eps`` is signed; under the positive gap distributions it is
+  a positive magnitude from that distribution.
 - ``z`` and ``t``, the same in every regime: ``logit z(n) = z_mu + z_sigma *
   eps`` and ``log t(n) = t_mu + t_sigma * eps``.
 
@@ -81,10 +87,19 @@ _DEFAULT_PRIORS: dict[str, dict[str, Any]] = {
     "t_sigma": _half_normal(0.5),
 }
 
-# Priors of a positive increment's population, per distribution: v's gap
-# (typically about 1.5) and the magnitude of a's shift on the log scale
-# (typically about 0.3).
+# Priors of an increment's population, per distribution: v's gap
+# (typically about 1.5) and a's shift on the log scale (typically about 0.3).
 _INCREMENT_PRIORS: dict[str, dict[str, dict[str, dict[str, Any]]]] = {
+    # The default.  v's gap: N(mu, sigma) truncated at zero, with a positive
+    # location whose prior is the log-normal gap's prior on the median gap.
+    # a's shift: signed, mu + sigma * eps, with a mean of either sign.
+    "truncated": {
+        "v_gap": {
+            "mu": {"name": "LogNormal", "mu": 0.0, "sigma": 1.0},
+            "sigma": _half_normal(1.0),
+        },
+        "a_shift": {"mu": _normal(0.0, 0.5), "sigma": _half_normal(0.3)},
+    },
     "lognormal": {
         "v_gap": {"mu": _normal(0.0, 1.0), "sigma": _half_normal(0.4)},
         "a_shift": {"mu": _normal(-1.5, 1.0), "sigma": _half_normal(0.5)},
@@ -104,7 +119,7 @@ _INCREMENT_PRIORS: dict[str, dict[str, dict[str, dict[str, Any]]]] = {
 
 
 def increment_node_names(prefix: str, gap: GapDistribution) -> list[str]:
-    """Return the population nodes of a positive increment ``prefix``."""
+    """Return the population nodes of increment ``prefix``."""
     return [f"{prefix}_{part}" for part in _INCREMENT_PRIORS[gap][prefix]]
 
 
@@ -154,6 +169,31 @@ def softplus_normal_mean(mu, sigma):
     return pt.sum(_GH_WEIGHTS * pt.softplus(x), axis=-1) / np.sqrt(np.pi)
 
 
+def truncated_normal_mean(mu, sigma):
+    """Return the mean of ``N(mu, sigma)`` truncated to positive values.
+
+    ``mu + sigma * phi(mu / sigma) / Phi(mu / sigma)``, on tensors or arrays.
+    """
+    ratio = mu / sigma
+    return mu + sigma * pt.exp(-0.5 * ratio**2) / (
+        np.sqrt(2.0 * np.pi) * 0.5 * pt.erfc(-ratio / np.sqrt(2.0))
+    )
+
+
+def truncated_normal_from_offset(mu, sigma, eps):
+    """Map a standard-normal offset onto ``N(mu, sigma)`` truncated at zero.
+
+    The truncated normal's quantile function at ``Phi(eps)``, written with
+    the upper tail ``Phi(-eps)`` so that it stays accurate for large offsets:
+    ``mu - sigma * Phi^-1(Phi(mu / sigma) * Phi(-eps))``.  It increases with
+    ``eps``, tends to zero as ``eps`` tends to minus infinity and to
+    ``mu + sigma * eps`` as ``mu / sigma`` grows.  On tensors.
+    """
+    r2 = np.sqrt(2.0)
+    tail = 0.5 * pt.erfc(-mu / (sigma * r2)) * pt.erfc(eps / r2)  # 2 Phi(m) Phi(-eps)
+    return mu + sigma * r2 * pt.erfcinv(tail)
+
+
 @dataclass
 class PooledBuilder:
     """Create the population nodes and person-level values of pooled parameters.
@@ -201,7 +241,11 @@ class PooledBuilder:
         return pm.Normal(node, mu=0.0, sigma=1.0, shape=shape)
 
     def _increment(self, prefix: str, offset_shape, pop_shape=None, jitter_mu=False):
-        """Return a positive increment per participant and its population mean."""
+        """Return an increment per participant and its population mean.
+
+        The increment is positive, except a's shift under ``gap="truncated"``,
+        which is signed.
+        """
         gap = self.spec.gap
         priors = _INCREMENT_PRIORS[gap][prefix]
         if gap == "halfnormal":
@@ -214,6 +258,20 @@ class PooledBuilder:
         sigma = self._spread(f"{prefix}_sigma", priors["sigma"], pop_shape)
         eps = self._offset(f"{prefix}_offset", offset_shape)
         x = mu + sigma * eps
+        if gap == "truncated":
+            # v's gap through the truncated normal's quantile function: one
+            # offset per gap and one gap per offset.  A signed gap let a
+            # participant's v swap order while a and P kept theirs, and a
+            # folded gap |x| let a participant sit in a mirror image x < 0
+            # that pulled the population mean and spread (math doc §9).
+            # Coinciding regimes are the limit of a very negative offset.
+            # a's shift stays signed.
+            if prefix == "v_gap":
+                return (
+                    truncated_normal_from_offset(mu, sigma, eps),
+                    truncated_normal_mean(mu, sigma),
+                )
+            return x, mu
         if gap == "lognormal":
             return pt.exp(x), pt.exp(mu + 0.5 * sigma**2)
         # softplus-normal: the mean has no closed form.
@@ -272,7 +330,11 @@ class PooledBuilder:
         return pm.Deterministic(name, inverse_link(mu + sigma * eps))
 
     def _make_switching_a(self) -> pt.TensorVariable:
-        """Return a (N, 2): a baseline plus a centred shift of fixed sign."""
+        """Return a (N, 2): a baseline plus a centred shift.
+
+        The shift is signed under ``gap="truncated"`` and has the fixed sign
+        ``shift_direction`` under the positive gap distributions.
+        """
         N, K = self.n_participants, self.K
         if K != 2:
             raise NotImplementedError(
@@ -297,9 +359,11 @@ class PooledBuilder:
 
 #: Default priors of the switch logits: centred at log(2 / 20), where the
 #: softmax gives the mean of the default sticky Dirichlet(20, 2) for any K.
+#: The spread's HalfNormal(1) replaced HalfNormal(0.5), which pulled the
+#: participants' stay probabilities together too much (math doc §9).
 _SWITCH_LOGIT_PRIORS: dict[str, dict[str, Any]] = {
     "switch_logit_mu": _normal(-2.303, 1.0),
-    "switch_logit_sigma": _half_normal(0.5),
+    "switch_logit_sigma": _half_normal(1.0),
 }
 
 
