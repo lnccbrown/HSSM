@@ -103,7 +103,7 @@ def network_source(model: HSSMBase) -> str | os.PathLike | onnx.ModelProto:
     return cast("str | os.PathLike | onnx.ModelProto", loglik)
 
 
-def ssms_model_name(model: HSSMBase) -> str:
+def network_ssms_model(model: HSSMBase) -> str:
     """Return the name of the ssm-simulators model that simulates ``model``.
 
     This is the simulator the model's config names (``rv``), which its
@@ -120,7 +120,7 @@ def network_params(model: HSSMBase) -> list[str]:
 
     LANfactory labels the network inputs, and simulates the data it compares
     the network with, from the ssm-simulators model that simulates ``model``
-    (see ``ssms_model_name``). The model's parameters and choices must
+    (see ``network_ssms_model``). The model's parameters and choices must
     therefore match that model's, in the same order, or the plots would show a
     different network than they claim.
 
@@ -141,7 +141,7 @@ def network_params(model: HSSMBase) -> list[str]:
         parameters or choices differ from the model's, or if a two-choice
         model's choices are not the -1 and 1 LANfactory evaluates.
     """
-    name = ssms_model_name(model)
+    name = network_ssms_model(model)
     try:
         ssms_config = ModelConfigBuilder.from_model(name)
     except ValueError as exc:
@@ -382,7 +382,7 @@ def plot_kde_vs_lan(
     inspectors = _import_network_inspectors()
     inspectors.kde_vs_lan_likelihoods(
         as_parameter_df(parameters),
-        ssms_model_name(model),
+        network_ssms_model(model),
         make_model_predictor(model),
         n_samples=n_samples,
         n_reps=n_reps,
@@ -441,9 +441,9 @@ def plot_lan_manifold(
     inspectors = _import_network_inspectors()
     predictor = make_model_predictor(model)
     return inspectors.lan_manifold(
-        manifold_parameters(ssms_model_name(model), parameters),
+        manifold_parameters(network_ssms_model(model), parameters),
         vary_dict=None if vary is None else dict(vary),
-        model=ssms_model_name(model),
+        model=network_ssms_model(model),
         torch_mlp_predict=predictor,
         grid=grid,
         plot=plot,

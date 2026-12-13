@@ -4,7 +4,7 @@ import pytest
 
 import hssm
 from hssm.likelihoods.blackbox import logp_full_ddm
-from hssm.simulator import simulate_data
+from hssm.simulator import simulate_data, ssms_model_name
 
 hssm.set_floatX("float32")
 
@@ -72,3 +72,9 @@ def test_simulator_full_ddm_reads_sz_and_st_as_its_likelihood():
     # The simulator is the one full_ddm's config names.
     reference = simulate_data("full_ddm_rv", theta=theta, size=10_000, random_state=1)
     pd.testing.assert_frame_equal(data, reference)
+
+
+def test_ssms_model_name():
+    assert ssms_model_name("full_ddm") == "full_ddm_rv"
+    assert ssms_model_name("ddm") == "ddm"
+    assert ssms_model_name("not_a_built_in_model") == "not_a_built_in_model"

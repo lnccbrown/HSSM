@@ -26,7 +26,7 @@ from hssm.plotting.network_inspection import (
     network_input_size,
     network_params,
     network_source,
-    ssms_model_name,
+    network_ssms_model,
 )
 
 pytestmark = pytest.mark.usefixtures("no_hf_hub_download")
@@ -161,15 +161,15 @@ def test_full_ddm_network_is_inspected_with_the_model_it_was_trained_on():
         model_name="full_ddm", choices=config.choices, model_config=config
     )
 
-    assert ssms_model_name(model) == "full_ddm_lan"
+    assert network_ssms_model(model) == "full_ddm_lan"
     assert network_params(model) == config.list_params
     # The default manifold starts inside the training box: ssms' full_ddm_lan
     # has sv = 0.3 where its full_ddm has 0.001.
-    defaults = manifold_parameters(ssms_model_name(model), None)
+    defaults = manifold_parameters(network_ssms_model(model), None)
     assert defaults.loc[0, "sv"] == pytest.approx(0.3)
 
     # Without a simulator name in the config, it is the model's own name.
-    assert ssms_model_name(_stand_in()) == "ddm"
+    assert network_ssms_model(_stand_in()) == "ddm"
 
 
 @pytest.mark.parametrize(

@@ -18,6 +18,22 @@ def _sample_circular_diffusion(theta, random_state, n_replicas):
     return sample_circular_diffusion(theta, random_state, n_replicas)
 
 
+def ssms_model_name(model: str) -> str:
+    """Return the name of the `ssm_simulators` model that simulates `model`.
+
+    A built-in HSSM model can name the simulator that reads the parameters as its
+    likelihood does (`rv` in the config of its default likelihood), where that
+    is not the `ssm_simulators` model of the same name: `full_ddm` names
+    `full_ddm_rv`. Any other name is returned unchanged.
+    """
+    if model in list_models():
+        likelihoods = get_default_model_config(model)["likelihoods"]
+        rv = next(iter(likelihoods.values())).get("rv")
+        if isinstance(rv, str):
+            return rv
+    return model
+
+
 def simulate_data(
     model: str,
     theta: dict[str, ArrayLike] | list[float] | np.ndarray,
@@ -62,14 +78,7 @@ def simulate_data(
     np.ndarray | pd.DataFrame
         An array or DataFrame with simulated data.
     """
-    # A built-in model can name the ssms model that reads the parameters as its
-    # likelihood does (`rv` in the config of its default likelihood), where that
-    # is not the ssms model of the same name: full_ddm names full_ddm_rv.
-    if model in list_models():
-        likelihoods = get_default_model_config(model)["likelihoods"]
-        rv = next(iter(likelihoods.values())).get("rv")
-        if isinstance(rv, str):
-            model = rv
+    model = ssms_model_name(model)
 
     # The registry, not the `ssms.config.model_config` snapshot taken at import,
     # also knows models registered with `register_model_config`.

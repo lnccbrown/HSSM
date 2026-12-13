@@ -268,28 +268,22 @@ class Config(BaseModelConfig):
             # configs list analytical, approx_differentiable, blackbox in that
             # order, except full_ddm, whose default is blackbox.
             model_name = cast("SupportedModels", model_name)
-            for kind in default_model_config[model_name]["likelihoods"]:
-                default_config = deepcopy(default_model_config[model_name])
-                if kind in default_config["likelihoods"]:
-                    kind = cast("LoglikKind", kind)
-                    loglik_config = default_config["likelihoods"][kind]
-
-                    return Config(
-                        model_name=model_name,
-                        loglik_kind=kind,
-                        response=list(default_config["response"]),
-                        choices=(
-                            tuple(default_config["choices"])
-                            if default_config.get("choices") is not None
-                            else None
-                        ),
-                        response_domains=deepcopy(
-                            default_config.get("response_domains")
-                        ),
-                        list_params=default_config["list_params"],
-                        description=default_config["description"],
-                        **loglik_config,
-                    )
+            default_config = deepcopy(default_model_config[model_name])
+            for kind, loglik_config in default_config["likelihoods"].items():
+                return Config(
+                    model_name=model_name,
+                    loglik_kind=cast("LoglikKind", kind),
+                    response=list(default_config["response"]),
+                    choices=(
+                        tuple(default_config["choices"])
+                        if default_config.get("choices") is not None
+                        else None
+                    ),
+                    response_domains=deepcopy(default_config.get("response_domains")),
+                    list_params=default_config["list_params"],
+                    description=default_config["description"],
+                    **loglik_config,
+                )
 
             raise ValueError(
                 "No default model_config is found. Please provide a `loglik_kind."
