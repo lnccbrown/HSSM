@@ -90,8 +90,10 @@ def make_prior_rv(
 ) -> pt.TensorVariable:
     """Create the PyMC random variable ``name`` from a prior dict or ``bmb.Prior``.
 
-    ``shape``, ``transform`` and ``initval`` are passed on when given.  Must be
-    called inside a PyMC model context.
+    ``shape``, ``transform`` and ``initval`` are passed on when given.  An array
+    ``initval`` is cast to ``pytensor.config.floatX``: a float64 array cannot be
+    stored in the float32 random variables that ``hssm.set_floatX("float32")``
+    creates.  Must be called inside a PyMC model context.
     """
     check_prior_supported(name, prior)
     dist_name, args = split_prior(prior)
@@ -103,7 +105,9 @@ def make_prior_rv(
     if transform is not None:
         extra["transform"] = transform
     if initval is not None:
-        extra["initval"] = initval
+        extra["initval"] = (
+            pm.pytensorf.floatX(np.asarray(initval)) if np.ndim(initval) else initval
+        )
     return getattr(pm, dist_name)(name, **args, **extra)
 
 
