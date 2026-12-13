@@ -12,6 +12,8 @@ This version includes the following changes:
 
 4. **A formula that names a missing column raises a `ValueError` naming the parameter** (#1558, closes #1244). When a regression formula such as `v ~ 1 + x` refers to a column that is not in the data, `HSSM(...)` now raises a `ValueError` that names the formula, the parameter (`v`) and the missing column (`'x'`). It used to raise formulae's bare pandas `KeyError: 'x'`, which did not say which formula was wrong. A `KeyError` raised by a function in `extra_namespace` still propagates unchanged.
 
+5. **`model.vi()` works again for `ddm` and `ddm_sdv` with PyMC 6.5** (#1587, closes #1586). With PyMC 6.5.0, which requires PyTensor 3.4, ADVI on the analytical `ddm` and `ddm_sdv` likelihoods stopped with `FloatingPointError: NaN occurred in optimization`. The gradient with respect to `a` and `t` contained a `0 / NaN` from the term that chooses between the small-time and the large-time series; PyTensor up to 3.3 removed it while optimizing the graph and 3.4 does not. That choice no longer enters the gradient. Likelihood values are unchanged, and NUTS sampling was not affected. **Known issue in 0.6.0:** it fails the same way with `pymc>=6.5`; install `pymc<6.5` there, or upgrade.
+
 #### Dependency changes:
 
 1. **New optional extra `inspect`** (`lanfactory>=0.12.0`, which depends on torch) for the network-inspection plots (#1505). It is not installed by default or by the `dev` group.
