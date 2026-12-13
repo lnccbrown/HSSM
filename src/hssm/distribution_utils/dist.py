@@ -1006,13 +1006,16 @@ def make_distribution_for_supported_model(
     is_choice_only : optional
         Whether the model is a choice-only model.
     """
+    # Lazy imports to avoid circular imports
+    from ..config import Config
+    from ..modelconfig import resolve_model_name
+
+    model = resolve_model_name(model)  # a deprecated name, as in HSSM
     supported_models = get_args(SupportedModels)
     if model not in supported_models:
         raise ValueError(f"`model` must be one of {supported_models}, but got {model}.")
 
     # Build loglik callable
-    # Lazy import to avoid circular imports
-    from ..config import Config
 
     config = Config.from_defaults(model, loglik_kind)
     params_is_reg = (

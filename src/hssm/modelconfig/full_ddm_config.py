@@ -38,6 +38,11 @@ def get_full_ddm_config() -> DefaultConfig:
     Up to HSSM 0.6.0 the blackbox likelihood read ``sz`` and ``st`` as HDDM's
     full widths.
 
+    The two likelihoods differ where the non-decision-time kernel reaches below
+    zero (``st > t``): ``hddm_wfpt`` assigns no density there, while the
+    network's training box includes such values (``t`` from 0.25, ``st`` up to
+    0.35) and the network returns finite values for them.
+
     ``sz`` is not well recovered from a design with one task condition: there
     its posterior stays close to the prior, so fix it or treat it as a
     nuisance parameter. It is reasonably recovered when several difficulty

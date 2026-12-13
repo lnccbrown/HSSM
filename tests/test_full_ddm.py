@@ -11,6 +11,7 @@ import pymc as pm
 import pytest
 
 import hssm
+from hssm.distribution_utils import make_distribution_for_supported_model
 from hssm.likelihoods.blackbox import logp_full_ddm
 
 # The parameters of the reproduction in #1564; they lie in the network's
@@ -73,3 +74,11 @@ def test_full_ddm_predictive_draws_have_density_under_the_likelihood(
     # Response times reach below t - st / 2, where the full-width reading ends.
     assert draws[:, 0].min() < THETA["t"] - THETA["st"] / 2
     assert np.all(logp_full_ddm(draws, **THETA) > -66)
+
+
+def test_distribution_factory_resolves_the_deprecated_name():
+    """`make_distribution_for_supported_model` accepts the old name, as HSSM does."""
+    with pytest.warns(FutureWarning, match="'full_ddm_lan' is deprecated"):
+        make_distribution_for_supported_model(
+            "full_ddm_lan", loglik_kind="approx_differentiable"
+        )

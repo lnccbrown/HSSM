@@ -41,7 +41,9 @@ value: an HDDM `st` of `0.2` is an `st` of `0.1`.
 This holds for the black-box likelihood of `full_ddm` from HSSM 0.7.0 on,
 which passes `2 * sz` and `2 * st` to HDDM's implementation. Up to HSSM 0.6.0
 it passed the two unchanged, so `sz` and `st` of a black-box `full_ddm` fit
-made with those releases are HDDM's full widths.
+made with those releases are HDDM's full widths. HDDM's implementation
+assigns no density when the non-decision-time kernel reaches below zero
+(`st > t` in HSSM's units); the network likelihood has no such restriction.
 
 ## Your data
 
