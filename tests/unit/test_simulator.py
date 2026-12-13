@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 import hssm
+from hssm.likelihoods.blackbox import logp_full_ddm
 from hssm.simulator import simulate_data
 
 hssm.set_floatX("float32")
@@ -50,3 +51,24 @@ def test_simulator_unknown_model_lists_registered(registered_ssms_model):
     """The error for an unknown name lists the models ssm-simulators knows."""
     with pytest.raises(ValueError, match=registered_ssms_model["name"]):
         simulate_data("not_a_model", theta=[0.5, 1.5, 0.5, 0.5], size=10)
+
+
+def test_simulator_full_ddm_reads_sz_and_st_as_its_likelihood():
+    """Data simulated from full_ddm have density at the generating parameters.
+
+    The reproduction of #1564, turned around. While `full_ddm` was simulated
+    with ssm-simulators' own `full_ddm`, whose support starts at `t - st`, and
+    its likelihood read `st` as the full width, 9 % of these trials were at the
+    likelihood floor.
+    """
+    theta = dict(v=3.0, a=0.3, z=0.5, t=0.5, sz=1e-3, sv=0.3, st=0.2)
+    data = simulate_data("full_ddm", theta=theta, size=10_000, random_state=1)
+
+    # Response times reach below t - st / 2, where the full-width reading ends.
+    assert data["rt"].min() < theta["t"] - theta["st"] / 2
+    logp = logp_full_ddm(data[["rt", "response"]].to_numpy(), **theta)
+    assert np.all(logp > -66)
+
+    # The simulator is the one full_ddm's config names.
+    reference = simulate_data("full_ddm_rv", theta=theta, size=10_000, random_state=1)
+    pd.testing.assert_frame_equal(data, reference)

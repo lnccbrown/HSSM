@@ -1029,7 +1029,8 @@ def make_distribution_for_supported_model(
 
     # Build pm.Distribution
     return make_distribution(
-        rv=model,
+        # The simulator the likelihood's config names, as in HSSM.
+        rv=config.rv or model,
         loglik=likelihood_callable,
         list_params=config.list_params,
         bounds=config.bounds,

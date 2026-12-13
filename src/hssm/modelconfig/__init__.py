@@ -37,10 +37,18 @@ import sys
 import warnings
 from typing import cast, get_args
 
-from .._types import DefaultConfig, SupportedModels
+from .._types import DefaultConfig, LoglikKind, SupportedModels
 
 # Names a built-in model used to have, and the model each one builds now.
-DEPRECATED_MODEL_NAMES: dict[str, SupportedModels] = {"angle_extended": "angle"}
+DEPRECATED_MODEL_NAMES: dict[str, SupportedModels] = {
+    "angle_extended": "angle",
+    "full_ddm_lan": "full_ddm",
+}
+# A deprecated name that stood for one likelihood of the model it now builds:
+# the `loglik_kind` that name selects when the caller gives none.
+DEPRECATED_MODEL_LOGLIK_KINDS: dict[str, LoglikKind] = {
+    "full_ddm_lan": "approx_differentiable",
+}
 
 
 def resolve_model_name(model_name: str) -> str:
@@ -48,10 +56,12 @@ def resolve_model_name(model_name: str) -> str:
     current = DEPRECATED_MODEL_NAMES.get(model_name)
     if current is None:
         return model_name
+    kind = DEPRECATED_MODEL_LOGLIK_KINDS.get(model_name)
+    replacement = f"model='{current}'" + (f", loglik_kind='{kind}'" if kind else "")
     warnings.warn(
         f"The model name '{model_name}' is deprecated and will be removed in a "
         f"future release. It now builds the model '{current}': use "
-        f"model='{current}' instead.",
+        f"{replacement} instead.",
         FutureWarning,
         stacklevel=3,
     )

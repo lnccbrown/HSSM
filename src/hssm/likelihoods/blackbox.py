@@ -64,9 +64,12 @@ def logp_ddm_sdv_bbox(data: np.ndarray, v, a, z, t, sv) -> np.ndarray:
 def logp_full_ddm(data: np.ndarray, v, a, z, t, sz, sv, st):
     """Compute blackbox log-likelihoods for full_ddm models.
 
-    hddm_wfpt reads ``st`` as the full width of the uniform non-decision-time
-    distribution, so the density is non-zero from ``t - st / 2``; the registry
-    entry for ``full_ddm`` declares that edge via ``ndt_edge_shift``.
+    ``sz`` and ``st`` are the half-widths of the uniform starting-point
+    (``z ± sz``, as a fraction of the boundary separation) and
+    non-decision-time (``t ± st``) distributions, as in the network likelihood
+    and the simulator of ``full_ddm``. hddm_wfpt reads both as full widths, so
+    it receives twice the values. The density is non-zero from ``t - st``; the
+    registry entry for ``full_ddm`` declares that edge via ``ndt_edge_shift``.
     """
     return wfpt.wiener_logp_array(
         x=data,
@@ -74,9 +77,9 @@ def logp_full_ddm(data: np.ndarray, v, a, z, t, sz, sv, st):
         sv=sv,
         a=a * 2,  # Ensure compatibility with HSSM.
         z=z,
-        sz=sz,
+        sz=sz * 2,  # hddm_wfpt reads the full width.
         t=t,
-        st=st,
+        st=st * 2,  # hddm_wfpt reads the full width.
         err=1e-8,
     )
 
