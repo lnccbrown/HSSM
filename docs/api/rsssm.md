@@ -37,7 +37,7 @@ produces the per-trial log-likelihood needed for `arviz.loo`.
 !!! warning "Experimental"
 
     Partial pooling and per-participant transition matrices are new in HSSM
-    0.7.0 and experimental: their interface may change in a later release
+    0.8.0 and experimental: their interface may change in a later release
     without a deprecation period.
 
 With several participants, `PartialPooling(params=(...))` draws each

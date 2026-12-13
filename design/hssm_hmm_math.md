@@ -655,7 +655,7 @@ Each decision with the evidence behind it. [hssm_hmm.md §11](./hssm_hmm.md#11-h
 | How a's shift generalises to K > 2 | Open | Pooling a switching a with K > 2 raises `NotImplementedError` |
 | Shifts of a with both signs | Decided, with a known limit | §9, decision 11: same-sign shifts mislabel people on the mixed-sign population, so the default shift is signed; chains can still disagree on the labels of a small-gap person whose shift has the minority sign |
 | `p_outlier` high under the lapse mixture | Open | 0.079 against 0.05, for one inferred `p_outlier` shared by all regimes and people (one global d, seed 4; §8.9), a form RSSSM rejects. No PR here infers `p_outlier` under partial pooling |
-| LAN emissions under partial pooling | Decided | `NotImplementedError` in this release |
+| LAN emissions in hierarchical models | Decided | `NotImplementedError` in this release, under partial pooling and with `LogisticNormalTransitions` |
 | Results on the `RSSSM` class itself | Established | The release's recovery runs fit the `RSSSM` class (§9, decisions 11, 12 and 23) |
 | Gate 1: today's no pooling at target size | Failed (PR 1); reported baseline proposed, not decided | §9, decision 22: seeds 3 and 5 hold swapped labels for one small-gap person each; a covers 167/200 against 170 |
 

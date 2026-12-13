@@ -1,4 +1,4 @@
-"""Utilities for regime-switching SSMs: panel preprocessing and Markov chains.
+"""Utilities for regime-switching SSMs: priors, panels and Markov chains.
 
 Unlike RLSSM (which requires a *balanced* panel), :class:`RSSSM` supports
 unbalanced panels by end-padding every participant to ``T_max`` and carrying an
@@ -8,20 +8,103 @@ the emission term while the transition still advances, and because each row of
 ``P`` sums to 1 the running marginal is unchanged.
 
 :func:`log_stationary_distribution` gives the starting state of
-``initial_distribution="stationary"``.
+``initial_distribution="stationary"``.  :func:`make_prior_rv` builds a random
+variable from a prior dict or ``bmb.Prior``; every RSSSM node is built with it.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import bambi as bmb
 import numpy as np
+import pymc as pm
 import pytensor.tensor as pt
 from pytensor.graph.basic import Variable
 from scipy.special import logsumexp as _np_logsumexp
 
 if TYPE_CHECKING:
     import pandas as pd
+
+
+def is_fixed_scalar(spec: Any) -> bool:
+    """Return whether ``spec`` is a scalar *fixed* value for a parameter.
+
+    ``np.number`` is included so numpy scalars (e.g. ``np.float32(0.8)``, which
+    unlike ``np.float64`` is not a ``float`` subclass) fix the parameter rather
+    than silently falling through to an inferred RV.  Booleans are excluded even
+    though ``bool`` subclasses ``int``.
+    """
+    return isinstance(spec, (int, float, np.number)) and not isinstance(
+        spec, (bool, np.bool_)
+    )
+
+
+def is_fixed_vector(spec: Any) -> bool:
+    """Return whether ``spec`` is a fixed per-regime vector (list, tuple or 1-D array).
+
+    A scalar (shared) and a 0-D ndarray are *not* per-regime: the one predicate
+    keeps the ``p_outlier`` check, the length-K check and the degeneracy check
+    agreeing on what counts as per-regime.
+    """
+    return isinstance(spec, (list, tuple)) or (
+        isinstance(spec, np.ndarray) and spec.ndim == 1
+    )
+
+
+def split_prior(prior: dict[str, Any] | bmb.Prior) -> tuple[str | None, dict[str, Any]]:
+    """Return a prior's distribution name and a copy of its arguments.
+
+    ``prior`` is an HSSM-style dict, ``{"name": "Normal", "mu": 0.0, ...}``, or
+    a ``bmb.Prior``.  The name is ``None`` when a dict has none.
+    """
+    if isinstance(prior, bmb.Prior):
+        return prior.name, dict(prior.args)
+    args = dict(prior)
+    return args.pop("name", None), args
+
+
+def check_prior_supported(name: str, prior: Any) -> None:
+    """Raise if ``prior`` is a ``bmb.Prior`` with bounds or a custom ``dist``.
+
+    Such a prior keeps its distribution in ``dist`` and leaves ``args`` empty,
+    so building it from its name alone would silently use that distribution's
+    defaults.
+    """
+    if isinstance(prior, bmb.Prior) and prior.dist is not None:
+        raise NotImplementedError(
+            f"The prior for {name!r} has bounds or a custom `dist`, which "
+            "RSSSM does not support yet. Use a distribution that carries its "
+            'own bounds, for example {"name": "TruncatedNormal", "mu": ..., '
+            '"sigma": ..., "lower": ..., "upper": ...}.'
+        )
+
+
+def make_prior_rv(
+    name: str,
+    prior: dict[str, Any] | bmb.Prior,
+    *,
+    shape: Any = None,
+    transform: Any = None,
+    initval: Any = None,
+) -> pt.TensorVariable:
+    """Create the PyMC random variable ``name`` from a prior dict or ``bmb.Prior``.
+
+    ``shape``, ``transform`` and ``initval`` are passed on when given.  Must be
+    called inside a PyMC model context.
+    """
+    check_prior_supported(name, prior)
+    dist_name, args = split_prior(prior)
+    if dist_name is None:
+        raise ValueError(f"The prior for {name!r} names no distribution: {prior!r}.")
+    extra: dict[str, Any] = {}
+    if shape is not None:
+        extra["shape"] = shape
+    if transform is not None:
+        extra["transform"] = transform
+    if initval is not None:
+        extra["initval"] = initval
+    return getattr(pm, dist_name)(name, **args, **extra)
 
 
 def log_stationary_distribution(log_P: Any) -> Any:
