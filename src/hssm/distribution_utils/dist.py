@@ -1010,7 +1010,8 @@ def make_distribution_for_supported_model(
     from ..config import Config
     from ..modelconfig import resolve_model_name
 
-    model = resolve_model_name(model)  # a deprecated name, as in HSSM
+    # a deprecated name resolves as in HSSM; the guard below checks the result
+    model = cast("SupportedModels", resolve_model_name(model))
     supported_models = get_args(SupportedModels)
     if model not in supported_models:
         raise ValueError(f"`model` must be one of {supported_models}, but got {model}.")
