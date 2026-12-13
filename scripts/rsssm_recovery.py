@@ -42,7 +42,9 @@ JAX's CPU device count is set to ``--chains`` before JAX starts (unless
 the report records the device count and numpyro's chain method, which change
 the draws for a given seed.
 
-Not part of the CI suite: a target-size fit takes about 15-30 min on 4 CPUs.
+Not part of the CI suite: on 4 CPUs a target-size fit of the release model (v,
+a, z and t pooled, a transition matrix per person) takes about 45-50 min
+(Part 7 of ``docs/tutorials/rsssm_sampling_diagnostics.ipynb``).
 The pytest slow tests fit the same population at a small size
 (``tests/hmm/test_rsssm_recovery.py``).
 """
@@ -169,20 +171,18 @@ def _versions() -> dict[str, str]:
     return out
 
 
-def _sampler_info(chains: int, model=None, requested: str | None = None):
+def _sampler_info(chains: int, model, requested: str | None = None):
     """Return the sampler and what decides its draws besides the seed."""
     import jax
 
     devices = jax.local_device_count()
     parallel = chains > 1 and devices >= chains
-    name = requested
-    if model is not None:
-        name = model._resolve_nuts_sampler(requested)
-    shown = name or "numpyro"
+    name = model._resolve_nuts_sampler(requested)
+    shown = name
     if requested is None:
         shown += " (RSSSM.sample default)"
     info: dict[str, Any] = {"nuts_sampler": shown}
-    if (name or "numpyro") == "numpyro":
+    if name == "numpyro":
         info["jax_local_device_count"] = devices
         info["chain_method"] = "parallel" if parallel else "sequential"
     info["jax_enable_x64"] = bool(jax.config.jax_enable_x64)
@@ -269,8 +269,9 @@ def _regime_recovery(probs: np.ndarray, truth, seconds: float) -> dict[str, Any]
 def _loglik_and_loo(model, idata, n_draws: int) -> dict[str, Any]:
     """Run ``compute_log_likelihood`` once, on a thinned posterior, then LOO.
 
-    The per-trial log-likelihood loops over draws in NumPy, so it runs on
-    about ``n_draws`` draws, every ``thin_step``-th draw of each chain.
+    The per-trial log-likelihood is compiled and batched over draws and
+    participants; it runs on about ``n_draws`` draws, every ``thin_step``-th
+    draw of each chain.
     ArviZ judges Pareto k against ``good_k = min(1 - 1/log10(S), 0.7)`` for
     S draws (0.5 at S = 100), which the report keeps with its warning flag.
     """
