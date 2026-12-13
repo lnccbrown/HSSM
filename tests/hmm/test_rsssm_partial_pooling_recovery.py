@@ -26,10 +26,10 @@ from hssm.hmm import LogisticNormalTransitions, PartialPooling
 from hssm.hmm._recovery import (
     SLOW_TEST_SAMPLING,
     RecoveryPopulation,
-    convergence_report,
-    recovery_report,
     simulate_rsssm_population,
 )
+
+from .conftest import assert_loose_recovery
 
 pytestmark = pytest.mark.slow
 
@@ -40,29 +40,6 @@ N_PEOPLE = 6
 N_TRIALS = 100
 
 _log = logging.getLogger(__name__)
-
-
-def _check(idata, truth, max_rmse, group_vars, person_vars):
-    """Assert §11.2's loose recovery on the blocks of ``max_rmse``."""
-    rec = recovery_report(idata, truth, blocks=tuple(max_rmse))
-    counts = {
-        name: (f"{b['n_covered']}/{b['n_values']}", round(b["rmse"], 3))
-        for name, b in rec.items()
-    }
-    conv = convergence_report(idata, group_vars, person_vars)
-    _log.info(
-        "coverage and RMSE %s; divergences %d; max R-hat group %.3f, person %.3f",
-        counts,
-        conv["divergences"],
-        conv["group"]["max_rhat"],
-        conv["person"]["max_rhat"],
-    )
-    for name, bound in max_rmse.items():
-        assert rec[name]["n_covered"] >= rec[name]["n_values"] / 2, counts
-        assert rec[name]["rmse"] < bound, counts
-    for level in ("group", "person"):
-        assert conv[level]["max_rhat"] < 1.1, conv[level]["worst"]
-    return rec, conv
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +83,7 @@ def test_pooled_v_recovers_v(pooled_v_fit):
     assert post["v"].shape[-2:] == (N_PEOPLE, 2)
     assert bool((post["v"].values[..., 0] < post["v"].values[..., 1]).all())
     group = ["v_mu", "v_sigma", "v_gap_mu", "v_gap_sigma", "a", "z", "t", "P"]
-    _check(idata, truth, POOLED_V_MAX_RMSE, group, ["v"])
+    assert_loose_recovery(idata, truth, POOLED_V_MAX_RMSE, group, ["v"])
 
 
 def test_pooled_v_regimes_and_log_likelihood(pooled_v_fit):
@@ -163,7 +140,7 @@ def test_pooled_a_recovers_v_and_a(pooled_a_fit):
     assert post["a"].shape[-1:] == (N_PEOPLE,)
     group = ["v_mu", "v_sigma", "v_gap_mu", "v_gap_sigma", "a_mu", "a_sigma"]
     group += ["z", "t", "P"]
-    _check(idata, truth, POOLED_A_MAX_RMSE, group, ["v", "a"])
+    assert_loose_recovery(idata, truth, POOLED_A_MAX_RMSE, group, ["v", "a"])
     # The spread of log a across people: its 90% interval covers the truth's.
     sigma = post["a_sigma"].values.ravel()
     lo, hi = np.quantile(sigma, [0.05, 0.95])
@@ -218,7 +195,7 @@ def test_switching_a_recovers_v_and_a(switching_a_fit):
     assert a.shape[-2:] == (N_PEOPLE, 2)
     group = ["v_mu", "v_sigma", "v_gap_mu", "v_gap_sigma", "a_mu", "a_sigma"]
     group += ["a_shift_mu", "a_shift_sigma", "z", "t", "P"]
-    _check(idata, truth, SWITCHING_A_MAX_RMSE, group, ["v", "a"])
+    assert_loose_recovery(idata, truth, SWITCHING_A_MAX_RMSE, group, ["v", "a"])
     shift = (np.log(a[..., 1]) - np.log(a[..., 0])).mean(axis=(0, 1))
     rmse = float(np.sqrt(np.mean((shift - truth.log_a_shift) ** 2)))
     _log.info(
@@ -271,7 +248,9 @@ def test_pooled_all_recovers_v_a_z_and_t(pooled_all_fit):
         assert post[name].shape[-1:] == (N_PEOPLE,)
     group = ["v_mu", "v_sigma", "v_gap_mu", "v_gap_sigma", "a_mu", "a_sigma"]
     group += ["a_shift_mu", "a_shift_sigma", "z_mu", "z_sigma", "t_mu", "t_sigma"]
-    _check(idata, truth, POOLED_ALL_MAX_RMSE, group + ["P"], ["v", "a", "z", "t"])
+    assert_loose_recovery(
+        idata, truth, POOLED_ALL_MAX_RMSE, group + ["P"], ["v", "a", "z", "t"]
+    )
     # Divergences cannot show whether t crosses the soft floor (math §8.9).
     fastest = data.groupby("participant_id")["rt"].min().to_numpy()
     margin = post["t"].values.max(axis=(0, 1)) - fastest
@@ -325,7 +304,9 @@ def test_person_p_recovers_stay_probabilities(person_p_fit):
     group = ["v_mu", "v_sigma", "v_gap_mu", "v_gap_sigma", "a_mu", "a_sigma"]
     group += ["a_shift_mu", "a_shift_sigma", "z_mu", "z_sigma", "t_mu", "t_sigma"]
     group += ["switch_logit_mu", "switch_logit_sigma"]
-    _check(idata, truth, PERSON_P_MAX_RMSE, group, ["v", "a", "z", "t", "P"])
+    assert_loose_recovery(
+        idata, truth, PERSON_P_MAX_RMSE, group, ["v", "a", "z", "t", "P"]
+    )
     stay = np.diagonal(post["P"].values, axis1=-2, axis2=-1).mean(axis=(0, 1))
     _log.info(
         "P(stay) posterior means %s; truth %s",

@@ -14,18 +14,16 @@ rather than loosening the assertion, so the test fits 100 trials.
 
 from __future__ import annotations
 
-import logging
-
 import pytest
 
 from hssm import RSSSM
 from hssm.hmm._recovery import (
     SLOW_TEST_SAMPLING,
     SLOW_TEST_SIZE,
-    convergence_report,
-    recovery_report,
     simulate_rsssm_population,
 )
+
+from .conftest import assert_loose_recovery
 
 # Fit in float64, the precision the bounds were set in.
 pytestmark = [pytest.mark.slow, pytest.mark.usefixtures("pin_float64")]
@@ -67,22 +65,4 @@ def test_no_pooling_recovers_v_and_a_switching():
     # Each person is ordered on v, so regime 0 is the low-drift regime.
     assert bool((post["v"].values[..., 0] < post["v"].values[..., 1]).all())
 
-    rec = recovery_report(idata, truth, blocks=tuple(MAX_RMSE))
-    counts = {
-        name: (f"{b['n_covered']}/{b['n_values']}", round(b["rmse"], 3))
-        for name, b in rec.items()
-    }
-    conv = convergence_report(idata, ["P"], list(MAX_RMSE))
-    logging.getLogger(__name__).info(
-        "coverage and RMSE %s; divergences %d; max R-hat group %.3f, person %.3f",
-        counts,
-        conv["divergences"],
-        conv["group"]["max_rhat"],
-        conv["person"]["max_rhat"],
-    )
-    for name, max_rmse in MAX_RMSE.items():
-        assert rec[name]["n_covered"] >= rec[name]["n_values"] / 2, counts
-        assert rec[name]["rmse"] < max_rmse, counts
-
-    for level in ("group", "person"):
-        assert conv[level]["max_rhat"] < 1.1, conv[level]["worst"]
+    assert_loose_recovery(idata, truth, MAX_RMSE, ["P"], list(MAX_RMSE))
