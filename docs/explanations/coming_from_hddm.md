@@ -27,15 +27,21 @@ HDDM `a` of `6.0` becomes `3.0`, which is outside the trained range and calls
 for the analytical likelihood instead.
 
 You can see the conversion in HSSM's own source: the black-box likelihoods
-wrap HDDM's Cython WFPT implementation and pass `a * 2` when they call it. The
-other parameters — `v`, `z`, `t`, `sv`, `sz`, `st` — carry over unchanged, and
-`z` is a relative starting point in `(0, 1)` in both packages. Two models are
-exceptions, because they read a variability parameter as a half-width where
-HDDM reads the full width. In `ddm_st` and `full_ddm_lan`, `st` is the
-half-width of the uniform non-decision-time kernel (`t ± st`, against HDDM's
-`t ± st/2`). In `full_ddm_lan`, `sz` is the half-width of the uniform
-starting-point kernel (`z ± sz`, against HDDM's `z ± sz/2`). Halve the HDDM
-value in these cases: an HDDM `st` of `0.2` is an `st` of `0.1`.
+wrap HDDM's Cython WFPT implementation and pass `a * 2` when they call it. Of
+the other parameters, `v`, `z`, `t` and `sv` carry over unchanged, and `z` is a
+relative starting point in `(0, 1)` in both packages. The two uniform
+variability parameters do not carry over: HSSM reads them as half-widths where
+HDDM reads full widths. In `ddm_st` and `full_ddm`, `st` is the half-width of
+the uniform non-decision-time kernel (`t ± st`, against HDDM's `t ± st/2`). In
+`full_ddm`, `sz` is the half-width of the uniform starting-point kernel
+(`z ± sz`, against HDDM's `z ± sz/2`). So `st_hddm = 2 * st` and
+`sz_hddm = 2 * sz`, whichever likelihood of `full_ddm` you use. Halve the HDDM
+value: an HDDM `st` of `0.2` is an `st` of `0.1`.
+
+This holds for the black-box likelihood of `full_ddm` from HSSM 0.7.0 on,
+which passes `2 * sz` and `2 * st` to HDDM's implementation. Up to HSSM 0.6.0
+it passed the two unchanged, so `sz` and `st` of a black-box `full_ddm` fit
+made with those releases are HDDM's full widths.
 
 ## Your data
 
