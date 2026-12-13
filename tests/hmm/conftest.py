@@ -27,6 +27,9 @@ TUTORIAL_TRUE_PARAMS = {
 TUTORIAL_P = np.array([[0.95, 0.05], [0.10, 0.90]])
 TUTORIAL_PI0 = np.array([0.8, 0.2])
 
+# Participants in the `panel` fixture.
+PANEL_PEOPLE = 3
+
 _log = logging.getLogger(__name__)
 
 # PyTensor's own mode and C++ compiler, read before `_python_vm` overrides them.
@@ -234,6 +237,15 @@ def make_panel(n_participants, t_each, seed=0, theta=None):
         sub["participant_id"] = p
         frames.append(sub)
     return pd.concat(frames, ignore_index=True)
+
+
+@pytest.fixture(scope="module")
+def panel():
+    """Three participants of DDM data, 25 trials each.
+
+    A module that needs other participant ids defines its own ``panel``.
+    """
+    return make_panel(PANEL_PEOPLE, 25, seed=3)
 
 
 @contextlib.contextmanager
