@@ -270,8 +270,8 @@ class RSSSMConfig(BaseModelConfig):
         if "a" in spec.params and "a" in self.switching_params and self.K != 2:
             raise NotImplementedError(
                 "Switching `a` under partial pooling is implemented for K = 2 "
-                f"only, got K = {self.K}: how a shift of the same sign for everyone "
-                "generalises beyond two regimes is open."
+                f"only, got K = {self.K}: how a baseline plus a shift generalises "
+                "beyond two regimes is open."
             )
         for name in ("z", "t"):
             if name in spec.params and name in self.switching_params:

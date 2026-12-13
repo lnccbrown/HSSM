@@ -553,7 +553,7 @@ def test_pooled_a_posthoc_matches_no_pooling(panel):
 
 
 # ---------------------------------------------------------------------------
-# Switching a under pooling: a baseline plus a same-sign shift (PR 5)
+# Switching a under pooling: a baseline plus a shift (PR 5)
 # ---------------------------------------------------------------------------
 
 
@@ -658,7 +658,7 @@ def test_switching_a_matches_no_pooling_at_the_same_person_values(panel):
 
 
 def test_switching_a_needs_two_regimes(panel):
-    """Same-sign shifts are defined for K = 2 only."""
+    """A pooled switching a is defined for K = 2 only."""
     with pytest.raises(NotImplementedError, match="K = 2"):
         _model(panel, K=3, pooling=PartialPooling(params=("v", "a")))
 
