@@ -19,22 +19,16 @@ from hssm.hmm.hierarchy import INIT_SPREAD
 from hssm.hmm.specs import NoPooling, resolve_transition_prior
 
 from .conftest import (
+    PANEL_PEOPLE,
     eval_at_point,
     hand_built_posterior,
     hmm_loglik_at,
-    make_panel,
     point_from_values,
 )
 
 pytestmark = pytest.mark.usefixtures("pin_float64")
 
-N_PEOPLE, T_EACH = 3, 25
-
-
-@pytest.fixture(scope="module")
-def panel():
-    """Three participants of DDM data."""
-    return make_panel(N_PEOPLE, T_EACH, seed=3)
+N_PEOPLE = PANEL_PEOPLE  # in conftest's `panel`
 
 
 def _model(data, K=2, pooling="none", transitions=None, switching=("v",), **kwargs):
