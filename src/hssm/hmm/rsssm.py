@@ -1057,9 +1057,8 @@ class RSSSM(HSSMBase):
         invalid region (``rt < t``) where the gradient is NaN — harmless under
         numpyro's re-init but fatal for the PyMC NUTS sampler.
 
-        Vector starts are cast to ``pytensor.config.floatX``: a float64 array
-        cannot be stored in the float32 random variables that
-        ``hssm.set_floatX("float32")`` creates.
+        Vector starts are float64; :func:`make_prior_rv`, which creates every
+        node that takes one, casts them to ``pytensor.config.floatX``.
         """
         val = INITVAL_SETTINGS.get(None, {}).get(name)
         if val is None:
@@ -1069,7 +1068,7 @@ class RSSSM(HSSMBase):
         val = _clamp_default_initval_to_bounds(float(val), name, self.bounds.get(name))
         if shape is None:
             return float(val)
-        return pm.pytensorf.floatX(np.full(shape, float(val)))
+        return np.full(shape, float(val))
 
     def _make_switching_rv(
         self, name, prior, is_anchor, anchor, is_no_pooling, N, K
