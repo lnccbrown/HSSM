@@ -82,3 +82,23 @@ def test_distribution_factory_resolves_the_deprecated_name():
         make_distribution_for_supported_model(
             "full_ddm_lan", loglik_kind="approx_differentiable"
         )
+
+
+def test_distribution_factory_defaults_to_the_models_kind(monkeypatch):
+    """Without a kind the factory takes the model's default one, as HSSM does."""
+    from hssm.distribution_utils import dist
+
+    kinds = []
+    real = dist.make_likelihood_callable
+
+    def spy(*args, **kwargs):
+        kinds.append(kwargs["loglik_kind"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(dist, "make_likelihood_callable", spy)
+    make_distribution_for_supported_model("full_ddm")
+    make_distribution_for_supported_model("ddm")
+    with pytest.warns(FutureWarning, match="'full_ddm_lan' is deprecated") as record:
+        make_distribution_for_supported_model("full_ddm_lan")
+    assert kinds == ["blackbox", "analytical", "approx_differentiable"]
+    assert len([w for w in record if issubclass(w.category, FutureWarning)]) == 1
