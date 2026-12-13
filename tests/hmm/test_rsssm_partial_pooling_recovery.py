@@ -18,12 +18,9 @@ from __future__ import annotations
 
 import logging
 
-import jax
 import numpy as np
-import pytensor
 import pytest
 
-import hssm
 from hssm import RSSSM
 from hssm.hmm import LogisticNormalTransitions, PartialPooling
 from hssm.hmm._recovery import (
@@ -36,22 +33,13 @@ from hssm.hmm._recovery import (
 
 pytestmark = pytest.mark.slow
 
+# Every fit fixture requests pin_float64_module: the bounds were set in float64.
+
 SEED = 1
 N_PEOPLE = 6
 N_TRIALS = 100
 
 _log = logging.getLogger(__name__)
-
-
-@pytest.fixture(autouse=True, scope="module")
-def _float64():
-    """Fit in float64, the precision the bounds were set in (see PR 1's test)."""
-    prev_floatx = pytensor.config.floatX
-    prev_x64 = jax.config.jax_enable_x64
-    hssm.set_floatX("float64", update_jax=True)
-    yield
-    hssm.set_floatX(prev_floatx)
-    jax.config.update("jax_enable_x64", prev_x64)
 
 
 def _check(idata, truth, max_rmse, group_vars, person_vars):
@@ -94,7 +82,7 @@ POOLED_V_MAX_RMSE = {"v": 0.38}
 
 
 @pytest.fixture(scope="module")
-def pooled_v_fit():
+def pooled_v_fit(pin_float64_module):
     """Pooled v (a, z, t global) on PR 3's population, 6 people x 100 trials."""
     data, truth = simulate_rsssm_population(
         SEED, N_PEOPLE, N_TRIALS, POOLED_V_POPULATION
@@ -152,7 +140,7 @@ POOLED_A_MAX_RMSE = {"v": 0.54, "a": 0.16}
 
 
 @pytest.fixture(scope="module")
-def pooled_a_fit():
+def pooled_a_fit(pin_float64_module):
     """Pooled v and a (a not switching) on PR 4's population."""
     data, truth = simulate_rsssm_population(
         SEED, N_PEOPLE, N_TRIALS, POOLED_A_POPULATION
@@ -201,7 +189,7 @@ SWITCHING_A_MAX_SHIFT_RMSE = 0.23
 
 
 @pytest.fixture(scope="module")
-def switching_a_fit():
+def switching_a_fit(pin_float64_module):
     """Pooled v and a, both switching, on PR 5's population."""
     data, truth = simulate_rsssm_population(
         SEED, N_PEOPLE, N_TRIALS, SWITCHING_A_POPULATION
@@ -259,7 +247,7 @@ POOLED_ALL_MAX_RMSE = {"v": 0.68, "a": 0.46, "z": 0.11, "t": 0.074}
 
 
 @pytest.fixture(scope="module")
-def pooled_all_fit():
+def pooled_all_fit(pin_float64_module):
     """Pooled v, a, z and t, v and a switching, on the default population."""
     data, truth = simulate_rsssm_population(
         SEED, N_PEOPLE, N_TRIALS, POOLED_ALL_POPULATION
@@ -311,7 +299,7 @@ PERSON_P_MAX_RMSE = {"v": 0.66, "a": 0.48, "z": 0.11, "t": 0.072, "p_stay": 0.09
 
 
 @pytest.fixture(scope="module")
-def person_p_fit():
+def person_p_fit(pin_float64_module):
     """The release model: v, a, z and t pooled, one logistic-normal P per person."""
     data, truth = simulate_rsssm_population(
         SEED, N_PEOPLE, N_TRIALS, PERSON_P_POPULATION
