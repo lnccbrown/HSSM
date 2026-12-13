@@ -8,10 +8,11 @@ import pandas as pd
 import pymc as pm
 import pytest
 import xarray as xr
+from scipy.stats import norm
 
 import hssm
 from hssm import RSSSM
-from hssm.hmm.utils import pad_and_align_to_T_max
+from hssm.hmm.utils import make_prior_rv, pad_and_align_to_T_max, split_prior
 
 matplotlib.use("Agg")
 
@@ -42,6 +43,26 @@ def test_contiguity_guard_does_not_depend_on_the_id_dtype(dtype):
     assert padded.shape == (2, 2, 2)
     with pytest.raises(ValueError, match="contiguous per participant"):
         pad_and_align_to_T_max(frame([0, 1, 0]), "participant_id", ["rt", "response"])
+
+
+def test_one_prior_factory_takes_dicts_and_bambi_priors():
+    """`make_prior_rv` builds every RSSSM node, from a dict or a `bmb.Prior`."""
+    as_dict = {"name": "Normal", "mu": 1.0, "sigma": 2.0}
+    as_prior = hssm.Prior("Normal", mu=1.0, sigma=2.0)
+    assert split_prior(as_dict) == ("Normal", {"mu": 1.0, "sigma": 2.0})
+    assert split_prior(as_prior) == ("Normal", {"mu": 1.0, "sigma": 2.0})
+    assert as_dict["name"] == "Normal"  # the caller's dict is left as it was
+    with pm.Model():
+        x = make_prior_rv("x", as_dict, shape=(3,), initval=np.zeros(3))
+        y = make_prior_rv("y", as_prior)
+        assert tuple(x.shape.eval()) == (3,)
+        np.testing.assert_allclose(
+            pm.logp(y, 0.0).eval(), norm(1.0, 2.0).logpdf(0.0), rtol=1e-6
+        )
+        with pytest.raises(NotImplementedError, match="bounds or a custom `dist`"):
+            make_prior_rv("w", hssm.Prior("Normal", mu=0.0, sigma=1.0, bounds=(0, 1)))
+        with pytest.raises(ValueError, match="names no distribution"):
+            make_prior_rv("u", {"mu": 0.0})
 
 
 @pytest.mark.parametrize("param", ["z", "v"])  # a shared parameter, and the anchor

@@ -53,7 +53,13 @@ from .specs import (
     resolve_pooling,
     resolve_transition_prior,
 )
-from .utils import log_stationary_distribution, pad_and_align_to_T_max
+from .utils import (
+    check_prior_supported,
+    log_stationary_distribution,
+    make_prior_rv,
+    pad_and_align_to_T_max,
+    split_prior,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -1013,16 +1019,8 @@ class RSSSM(HSSMBase):
 
         # Inferred: resolve the prior (explicit dict/Prior, else default).
         prior = spec if isinstance(spec, (dict, bmb.Prior)) else None
-        # Such a prior keeps its distribution in `dist` and leaves `args` empty,
-        # so building from the name alone would silently use that distribution's
-        # defaults.
-        if isinstance(prior, bmb.Prior) and prior.dist is not None:
-            raise NotImplementedError(
-                f"The prior for {name!r} has bounds or a custom `dist`, which "
-                "RSSSM does not support yet. Use a distribution that carries its "
-                'own bounds, for example {"name": "TruncatedNormal", "mu": ..., '
-                '"sigma": ..., "lower": ..., "upper": ...}.'
-            )
+        # Checked before any branch, so no path builds such a prior.
+        check_prior_supported(name, prior)
         if prior is None:
             if name == "p_outlier":
                 # Weakly-informative small-lapse default (mean ~0.06).
@@ -1039,8 +1037,8 @@ class RSSSM(HSSMBase):
         # Shared inferred parameter.
         shape = (N,) if is_no_pooling else None
         return (
-            self._make_dist(
-                prior, name, shape=shape, initval=self._param_initval(name, shape)
+            make_prior_rv(
+                name, prior, shape=shape, initval=self._param_initval(name, shape)
             ),
             False,
         )
@@ -1116,8 +1114,8 @@ class RSSSM(HSSMBase):
         """Create a per-regime switching RV, applying the anchor transform."""
         shape = (N, K) if is_no_pooling else (K,)
         if not is_anchor:
-            return self._make_dist(
-                prior, name, shape=shape, initval=self._param_initval(name, shape)
+            return make_prior_rv(
+                name, prior, shape=shape, initval=self._param_initval(name, shape)
             )
 
         # Anchor: apply the `ordered` transform (ascending).  Seed the grid on
@@ -1131,8 +1129,8 @@ class RSSSM(HSSMBase):
 
         if anchor.direction == "desc":
             return self._make_descending_anchor(name, prior, shape, initval, K)
-        return self._make_dist(
-            prior, name, shape=shape, transform=ordered_transform, initval=initval
+        return make_prior_rv(
+            name, prior, shape=shape, transform=ordered_transform, initval=initval
         )
 
     def _make_descending_anchor(
@@ -1153,15 +1151,13 @@ class RSSSM(HSSMBase):
         ``asc = [0.75, 2.25]`` the anchor started at ``[-0.75, -2.25]``, which
         is both out of support and descending-ordered the wrong way round.
         """
-        dist_name = prior["name"] if isinstance(prior, dict) else prior.name
+        dist_name, prior_args = split_prior(prior)
         if dist_name != "Normal":
             raise NotImplementedError(
                 "Descending ordering is currently supported only for a Normal "
                 f"anchor prior, not {dist_name!r}. Use direction='asc' or "
                 "NoOrdering."
             )
-        prior_args = dict(prior) if isinstance(prior, dict) else dict(prior.args)
-        prior_args.pop("name", None)
         # u = -anchor ~ Normal(-mu, sigma), ordered ascending.
         neg_args = dict(prior_args)
         neg_args["mu"] = -float(prior_args.get("mu", 0.0))
@@ -1173,25 +1169,6 @@ class RSSSM(HSSMBase):
             initval=-np.asarray(asc_initval)[..., ::-1].copy(),
         )
         return pm.Deterministic(name, -u)
-
-    def _make_dist(
-        self, prior, var_name, shape=None, transform=None, initval=None
-    ) -> pt.TensorVariable:
-        """Create a PyMC RV from a prior dict / ``bmb.Prior``."""
-        if isinstance(prior, bmb.Prior):
-            dist_name, args = prior.name, dict(prior.args)
-        else:
-            args = dict(prior)
-            dist_name = args.pop("name")
-        dist_cls = getattr(pm, dist_name)
-        extra: dict[str, Any] = {}
-        if shape is not None:
-            extra["shape"] = shape
-        if transform is not None:
-            extra["transform"] = transform
-        if initval is not None:
-            extra["initval"] = initval
-        return dist_cls(var_name, **args, **extra)
 
     def _ssm_default_priors(self) -> dict[str, Any]:
         """Return the SSM model's default priors for the chosen kind, if any."""
