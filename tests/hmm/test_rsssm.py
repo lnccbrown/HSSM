@@ -729,6 +729,15 @@ def test_full_ddm_emission_uses_its_network(tiny_df):
     assert model.loglik_kind == "approx_differentiable"
 
 
+def test_deprecated_model_name_builds_the_current_model(tiny_df):
+    """A deprecated model name builds the model it stands for, as in `hssm.HSSM`."""
+    with pytest.warns(FutureWarning, match="'full_ddm_lan' is deprecated"):
+        model = RSSSM(data=tiny_df, model="full_ddm_lan", K=2, switching_params=["v"])
+
+    assert model.model_name == "rsssm_full_ddm"
+    assert model.loglik_kind == "approx_differentiable"
+
+
 def test_model_as_config_loglik_kind_validated_against_registry(tiny_df):
     """The emission is rebuilt from the registry, so the kind is checked there."""
     from hssm.config import Config
