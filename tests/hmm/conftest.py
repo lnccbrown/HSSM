@@ -106,7 +106,8 @@ def build_tutorial_forward_marginal(data, v, a, z, t, P, K):
     """Compile the tutorial's hand-written forward marginal at a fixed point.
 
     Returns the scalar marginal log-likelihood (float), the structural
-    reference used to assert RSSSM's emission+forward is bit-for-bit identical.
+    reference that RSSSM's emission+forward must match within 1e-3 (float32
+    data and P on both sides; not a bit-for-bit check).
     """
     data_obs = pt.as_tensor_variable(data.astype("float32"))
     comps = [

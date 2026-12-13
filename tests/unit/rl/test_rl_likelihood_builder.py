@@ -1,6 +1,5 @@
 """Tests for RL likelihood builder helpers."""
 
-from pathlib import Path
 from typing import Callable, NamedTuple
 
 import jax
@@ -74,12 +73,6 @@ class RLDMSetup(NamedTuple):
     logp_fn: Callable
     total_trials: int
     args: list
-
-
-@pytest.fixture
-def fixture_path():
-    """Return the shared fixture directory."""
-    return Path(__file__).parent.parent / "fixtures"
 
 
 @pytest.fixture

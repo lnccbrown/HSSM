@@ -9,6 +9,7 @@ checks that never depended on the sampler at all were lifted out into their own
 tests.
 """
 
+import warnings
 from copy import deepcopy
 
 import arviz as az
@@ -187,6 +188,31 @@ def test_default_sampler_resolution(
         sample(model, None, None)
 
     assert captured["inference_method"] == expected_sampler
+
+
+def test_nutpie_sampler(data_ddm):
+    """`sampler="nutpie"` samples on nutpie (the `hssm[nutpie]` extra, #957).
+
+    nutpie ignores `init`, and PyMC warns on every call that sets it, so HSSM
+    leaves it at "auto" for nutpie: the warning is an error here.
+    """
+    model = hssm.HSSM(data_ddm)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=r".*is ignored by `nuts_sampler")
+        idata = model.sample(
+            sampler="nutpie",
+            cores=1,
+            chains=1,
+            tune=10,
+            draws=10,
+            random_seed=1,
+            progressbar=False,
+        )
+    assert idata.posterior.attrs["inference_library"] == "nutpie"
+    assert idata.posterior.sizes["draw"] == 10
+    for name in ("v", "a", "z", "t"):
+        assert np.isfinite(idata.posterior[name].values).all(), name
+    assert "log_likelihood" in idata
 
 
 @pytest.mark.parametrize("model_name", ["circular_diffusion", "lba4"])
