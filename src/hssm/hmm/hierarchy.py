@@ -339,8 +339,8 @@ class PooledBuilder:
         if K != 2:
             raise NotImplementedError(
                 "Switching `a` under partial pooling is implemented for K = 2 "
-                f"only, got K = {K}: how a shift of the same sign for everyone "
-                "generalises beyond two regimes is open."
+                f"only, got K = {K}: how a baseline plus a shift generalises "
+                "beyond two regimes is open."
             )
         mu = self._node("a_mu", _DEFAULT_PRIORS["a_mu"])
         sigma = self._spread("a_sigma", _DEFAULT_PRIORS["a_sigma"])
