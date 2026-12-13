@@ -27,6 +27,31 @@ if TYPE_CHECKING:
     import pandas as pd
 
 
+def is_fixed_scalar(spec: Any) -> bool:
+    """Return whether ``spec`` is a scalar *fixed* value for a parameter.
+
+    ``np.number`` is included so numpy scalars (e.g. ``np.float32(0.8)``, which
+    unlike ``np.float64`` is not a ``float`` subclass) fix the parameter rather
+    than silently falling through to an inferred RV.  Booleans are excluded even
+    though ``bool`` subclasses ``int``.
+    """
+    return isinstance(spec, (int, float, np.number)) and not isinstance(
+        spec, (bool, np.bool_)
+    )
+
+
+def is_fixed_vector(spec: Any) -> bool:
+    """Return whether ``spec`` is a fixed per-regime vector (list, tuple or 1-D array).
+
+    A scalar (shared) and a 0-D ndarray are *not* per-regime: the one predicate
+    keeps the ``p_outlier`` check, the length-K check and the degeneracy check
+    agreeing on what counts as per-regime.
+    """
+    return isinstance(spec, (list, tuple)) or (
+        isinstance(spec, np.ndarray) and spec.ndim == 1
+    )
+
+
 def split_prior(prior: dict[str, Any] | bmb.Prior) -> tuple[str | None, dict[str, Any]]:
     """Return a prior's distribution name and a copy of its arguments.
 
