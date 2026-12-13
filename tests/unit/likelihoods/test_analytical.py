@@ -394,7 +394,7 @@ def test_gradient_is_finite_without_graph_rewrites(logp):
     gradient of a and t. PyTensor up to 3.3 folded it away in optimized modes;
     3.4 does not, and ADVI stopped with "NaN occurred in optimization" (#1586).
     """
-    rt = np.array([0.4, 0.6, 1.0, 3.0, 8.0])  # tt on both sides of 1 / (8π)
+    rt = np.array([0.34, 0.6, 1.0, 3.0, 8.0])  # tt on both sides of 1 / (8π)
     data = np.column_stack([rt, [1, -1, 1, -1, 1]])
     values = dict(v=0.5, a=1.2, z=0.5, t=0.3)
     if logp is logp_ddm_sdv:
