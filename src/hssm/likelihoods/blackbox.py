@@ -14,7 +14,7 @@ def hddm_to_hssm(func):
         args_list = [_broadcast(param, size) for param in args]
         kwargs = {k: _broadcast(param, size) for k, param in kwargs.items()}
 
-        logp = func(x, *args_list, *kwargs)
+        logp = func(x, *args_list, **kwargs)
         logp = np.where(np.isfinite(logp), logp, -66.1)
 
         return logp.astype(data.dtype)
