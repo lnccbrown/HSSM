@@ -215,7 +215,10 @@ def test_centered_is_the_same_model(panel, pooling):
     K = 3
     nc = _model(panel, K=K, pooling=pooling)
     c = _model(
-        panel, K=K, pooling=pooling, transitions=LogisticNormalTransitions(centered=True)
+        panel,
+        K=K,
+        pooling=pooling,
+        transitions=LogisticNormalTransitions(centered=True),
     )
     shapes = {rv.name: tuple(rv.shape.eval()) for rv in c.pymc_model.free_RVs}
     assert shapes["switch_logit"] == (N_PEOPLE, K, K - 1)

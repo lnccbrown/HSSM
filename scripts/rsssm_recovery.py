@@ -85,7 +85,7 @@ DATA_SETTINGS: dict[str, Any] = {
 FIT_SETTINGS: dict[str, Any] = {
     "pooling": "none",
     "pooled": None,
-    "gap": "lognormal",
+    "gap": "truncated",
     "switching": SWITCHING_PARAMS,
     "transitions": "dirichlet",
     "nuts_sampler": None,
@@ -430,7 +430,7 @@ def _pooling(args: argparse.Namespace) -> Any:
     from hssm.hmm import PartialPooling
 
     return PartialPooling(
-        params=tuple(args.pooled), gap=getattr(args, "gap", None) or "lognormal"
+        params=tuple(args.pooled), gap=getattr(args, "gap", None) or "truncated"
     )
 
 
@@ -933,7 +933,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--gap",
-        choices=["lognormal", "halfnormal", "softplus"],
+        choices=["truncated", "lognormal", "halfnormal", "softplus"],
         default=FIT_SETTINGS["gap"],
         help="With --pooling partial: the distribution of v's gaps and a's shift.",
     )

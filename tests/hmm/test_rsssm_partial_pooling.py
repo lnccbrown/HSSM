@@ -14,6 +14,7 @@ import numpy as np
 import pymc as pm
 import pytest
 import xarray as xr
+from scipy import optimize, special
 
 import hssm
 from hssm.hmm import hierarchy
@@ -55,8 +56,24 @@ def _model(data, K=2, switching=("v", "a"), pooling=None, model="ddm", **kwargs)
     )
 
 
+def _truncated_mu(median, sigma):
+    """The ``mu`` whose normal(mu, sigma), truncated at zero, has this median.
+
+    A zero gap offset is the median of the truncated normal, so this ``mu``
+    gives every participant the gap ``median`` at zero offsets.
+    """
+
+    def excess(mu):
+        return (
+            special.ndtr((median - mu) / sigma) - 1.0 + 0.5 * special.ndtr(mu / sigma)
+        )
+
+    lo, hi = median - 10.0 * sigma, median + 10.0 * sigma
+    return optimize.brentq(excess, lo, hi, xtol=1e-15, rtol=4 * np.finfo(float).eps)
+
+
 def _pooled_values(
-    model, *, v_mu, v_gap, v_offset=None, gap_offset=None, gap="lognormal", **rest
+    model, *, v_mu, v_gap, v_offset=None, gap_offset=None, gap="truncated", **rest
 ):
     """Constrained values of a pooled-v model with the gap given as a gap.
 
@@ -71,7 +88,9 @@ def _pooled_values(
         "v_gap_sigma": np.full(K - 1, 0.3),
         "v_gap_offset": (np.zeros((N, K - 1)) if gap_offset is None else gap_offset),
     }
-    if gap == "lognormal":
+    if gap == "truncated":
+        values["v_gap_mu"] = np.full(K - 1, _truncated_mu(v_gap, 0.3))
+    elif gap == "lognormal":
         values["v_gap_mu"] = np.log(np.full(K - 1, v_gap))
     elif gap == "softplus":
         values["v_gap_mu"] = np.log(np.expm1(np.full(K - 1, v_gap)))
@@ -139,11 +158,11 @@ def test_pooled_v_nodes_and_shapes(panel, K):
     assert means.shape == (K,)
     assert model._person_params == frozenset({"v"})
     assert model._regime_params >= {"v"}
-    assert "partial (v; lognormal increments)" in repr(model)
+    assert "partial (v; truncated gaps)" in repr(model)
 
 
 @pytest.mark.parametrize("direction", ["asc", "desc"])
-@pytest.mark.parametrize("gap", ["lognormal", "halfnormal", "softplus"])
+@pytest.mark.parametrize("gap", ["truncated", "lognormal", "halfnormal", "softplus"])
 def test_each_participant_is_ordered(panel, direction, gap):
     """Every participant's v is ordered, whatever the offsets."""
     model = _model(
@@ -279,7 +298,7 @@ def test_spreads_start_small_and_offsets_are_jittered(panel):
 
 
 @pytest.mark.usefixtures("also_compiled_when_slow")
-@pytest.mark.parametrize("gap", ["lognormal", "halfnormal", "softplus"])
+@pytest.mark.parametrize("gap", ["truncated", "lognormal", "halfnormal", "softplus"])
 def test_gradient_is_finite_at_the_start(panel, gap):
     """The log-density's gradient is finite at the starting point."""
     model = _model(panel, pooling=PartialPooling(params=("v",), gap=gap))
@@ -461,7 +480,7 @@ def test_fixed_p_outlier_vector_is_allowed(panel):
 # ---------------------------------------------------------------------------
 
 
-def _pooled_va(data, gap="lognormal", **kwargs):
+def _pooled_va(data, gap="truncated", **kwargs):
     pooling = PartialPooling(params=("v", "a"), gap=gap)
     return _model(data, switching=("v",), pooling=pooling, **kwargs)
 
@@ -534,17 +553,20 @@ def test_pooled_a_posthoc_matches_no_pooling(panel):
 
 
 # ---------------------------------------------------------------------------
-# Switching a under pooling: a baseline plus a same-sign shift (PR 5)
+# Switching a under pooling: a baseline plus a shift (PR 5)
 # ---------------------------------------------------------------------------
 
 
-def _switching_a(data, gap="lognormal", direction="asc", **kwargs):
+def _switching_a(data, gap="truncated", direction="asc", **kwargs):
     pooling = PartialPooling(params=("v", "a"), gap=gap, shift_direction=direction)
     return _model(data, switching=("v", "a"), pooling=pooling, **kwargs)
 
 
 def _shift_values(gap, log_magnitude):
     """Values of a's shift nodes giving every participant one magnitude."""
+    if gap == "truncated":  # the signed shift d = mu + sigma * eps, with eps = 0
+        mu = np.exp(log_magnitude)
+        return {"a_shift_mu": mu, "a_shift_sigma": 0.3, "a_shift_offset": np.zeros(3)}
     if gap == "halfnormal":  # d = sigma * |eps|, with |eps| = 1
         return {"a_shift_sigma": np.exp(log_magnitude), "a_shift_offset": np.ones(3)}
     if gap == "softplus":  # softplus(x) = m  <=>  x = log(expm1(m))
@@ -579,7 +601,7 @@ def test_switching_a_has_the_shift_of_the_chosen_sign(panel, gap, direction):
     assert np.all(shift > 0) if direction == "asc" else np.all(shift < 0)
 
 
-@pytest.mark.parametrize("gap", ["lognormal", "halfnormal", "softplus"])
+@pytest.mark.parametrize("gap", ["truncated", "lognormal", "halfnormal", "softplus"])
 def test_switching_a_without_shift_matches_pooled_a(panel, gap):
     """A shift of exp(-50) is PR 4's model, a the same in both regimes."""
     switching = _switching_a(panel, gap=gap)
@@ -636,7 +658,7 @@ def test_switching_a_matches_no_pooling_at_the_same_person_values(panel):
 
 
 def test_switching_a_needs_two_regimes(panel):
-    """Same-sign shifts are defined for K = 2 only."""
+    """A pooled switching a is defined for K = 2 only."""
     with pytest.raises(NotImplementedError, match="K = 2"):
         _model(panel, K=3, pooling=PartialPooling(params=("v", "a")))
 
@@ -834,3 +856,107 @@ def test_pooled_z_and_t_priors_can_be_set(panel):
     assert float(rv.owner.inputs[-1].eval()) == pytest.approx(0.2)
     point = model.pymc_model.initial_point()
     np.testing.assert_allclose(point["t_mu"], np.log(hierarchy.INIT_T))
+
+
+# ---------------------------------------------------------------------------
+# The default gap (gap="truncated"): v's gap from N(mu, sigma) truncated at
+# zero, through its quantile function; a's shift signed
+# ---------------------------------------------------------------------------
+
+
+def test_signed_shift_takes_both_signs(panel):
+    """The shift log a(n, 1) - log a(n, 0) can take either sign."""
+    model = _switching_a(panel, gap="truncated")
+    rng = np.random.default_rng(7)
+    point = model.pymc_model.initial_point()
+    signs: set[float] = set()
+    for _ in range(20):
+        for name in ("a_offset", "a_shift_offset", "a_shift_mu"):
+            point[name] = rng.normal(0.0, 2.0, size=np.shape(point[name]))
+        a = eval_at_point(model, model.pymc_model["a"], point)
+        assert a.shape == (N_PEOPLE, 2) and np.all(a > 0)
+        signs |= set(np.sign(np.log(a[:, 1]) - np.log(a[:, 0])).tolist())
+    assert signs >= {-1.0, 1.0}
+
+
+def test_merged_regimes_make_the_transition_matrix_irrelevant(panel):
+    """A zero gap and a zero shift merge the two regimes: P no longer matters.
+
+    The gap reaches zero only as its offset goes to minus infinity.
+    """
+    model = _switching_a(panel, gap="truncated")
+    values = {
+        "v_mu": 0.3,
+        "v_sigma": 0.5,
+        "v_offset": np.array([0.3, -1.0, 0.8]),
+        "v_gap_mu": np.array([1.2]),
+        "v_gap_sigma": np.array([0.4]),
+        "v_gap_offset": np.full((N_PEOPLE, 1), -40.0),  # a zero gap
+        "a_mu": np.log(1.1),
+        "a_sigma": 0.2,
+        "a_offset": np.array([0.3, -1.0, 0.8]),
+        "a_shift_mu": 0.3,
+        "a_shift_sigma": 0.1,
+        "a_shift_offset": np.full(N_PEOPLE, -3.0),  # shift 0.3 - 0.1 * 3 = 0
+        "z": 0.45,
+        "t": 0.2,
+    }
+    other_P = np.array([[0.5, 0.5], [0.7, 0.3]])
+    got = [hmm_loglik_at(model, {**values, "P": P}) for P in (P_FIXED, other_P)]
+    assert np.isfinite(got[0])
+    np.testing.assert_allclose(got[0], got[1], rtol=1e-12)
+
+
+def test_truncated_gap_is_the_truncated_normal_quantile():
+    """The offset maps through the quantile function of the truncated normal.
+
+    Positive, increasing, zero in the limit: one gap per offset, no mirror.
+    """
+    from scipy.special import ndtr
+    from scipy.stats import truncnorm
+
+    mu, sigma = 1.1, 0.7
+    eps = np.linspace(-6.0, 6.0, 121)
+    got = hierarchy.truncated_normal_from_offset(mu, sigma, eps).eval()
+    dist = truncnorm(-mu / sigma, np.inf, loc=mu, scale=sigma)
+    want = np.where(eps < 0, dist.ppf(ndtr(eps)), dist.isf(ndtr(-eps)))
+    # scipy's own tail quantiles agree to about 1e-9.
+    np.testing.assert_allclose(got, want, rtol=1e-8, atol=1e-12)
+    assert np.all(got > 0) and np.all(np.diff(got) > 0)
+    low = hierarchy.truncated_normal_from_offset(mu, sigma, np.array(-40.0)).eval()
+    assert abs(float(low)) < 1e-12
+    # Far from zero, the truncation is negligible: the gap is mu + sigma * eps.
+    far = hierarchy.truncated_normal_from_offset(5.0, 0.5, eps[40:81]).eval()
+    np.testing.assert_allclose(far, 5.0 + 0.5 * eps[40:81], rtol=1e-6)
+
+
+def test_truncated_normal_mean_matches_scipy():
+    """The truncated normal's mean in closed form matches scipy."""
+    from scipy.stats import truncnorm
+
+    mu = np.array([0.0, 0.4, 1.5, 3.0])
+    sigma = np.array([0.5, 0.8, 0.3, 1.1])
+    got = hierarchy.truncated_normal_mean(mu, sigma).eval()
+    want = truncnorm.mean(-mu / sigma, np.inf, loc=mu, scale=sigma)
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+def test_truncated_gap_regime_means_add_the_truncated_means(panel):
+    """`v_regime_mean` is v_mu plus each truncated gap's population mean in turn."""
+    from scipy.stats import truncnorm
+
+    model = _model(
+        panel,
+        K=3,
+        switching=("v",),
+        pooling=PartialPooling(params=("v",), gap="truncated"),
+    )
+    point = model.pymc_model.initial_point()
+    point["v_mu"] = np.array(0.25)
+    point["v_gap_mu_log__"] = np.log([0.4, 1.1])
+    point["v_gap_sigma_log__"] = np.log([0.3, 0.7])
+    means = eval_at_point(model, model.pymc_model["v_regime_mean"], point)
+    mu, sigma = np.array([0.4, 1.1]), np.array([0.3, 0.7])
+    gaps = truncnorm.mean(-mu / sigma, np.inf, loc=mu, scale=sigma)
+    want = 0.25 + np.concatenate([[0.0], np.cumsum(gaps)])
+    np.testing.assert_allclose(means, want, rtol=1e-12)

@@ -68,7 +68,6 @@ We've drawn a tight boundary for v1 so the first version ships quickly and match
 - Forward-Filter Backward-Sample (FFBS) regime recovery as a method.
 
 **Deferred to later versions** (all with named extension hooks in the architecture):
-- Hierarchical (partial) pooling of regime-specific or transition parameters across participants. This is the next release; its plan is §11 of [hssm_hmm.md](./hssm_hmm.md).
 - Transition matrices that depend on trial-level covariates.
 - Per-regime priors or regressions for switching parameters.
 - Per-participant (non-global) initial-state distribution.
@@ -77,6 +76,19 @@ We've drawn a tight boundary for v1 so the first version ships quickly and match
 - The *global iid* per-trial lapse mixture (`p_outlier` / `lapse` as a single shared rate). v1 rejects this inherited form outright — the HMM handles lapses *structurally*, as a regime (see "Why this matters" above), so the iid mixture would double-model the same effect. (Per-regime `p_outlier` *is* supported — see the included list.)
 
 The full design document explains how each deferred feature plugs in — they're all **additions** to the v1 architecture, not refactors of it.
+
+---
+
+## In 0.7.0: hierarchical RSSSM
+
+Experimental and opt-in; full and no pooling keep their numbers. The plan is §11 of [hssm_hmm.md](./hssm_hmm.md), and the math and the evidence are in [hssm_hmm_math.md](./hssm_hmm_math.md).
+
+- `PartialPooling(params=("v", "a", "z", "t"))` gives each participant their own parameters, drawn from population distributions fitted in the same model (non-centred). Each participant is ordered on `v` by construction: the gap between their regimes is drawn from a normal truncated at zero. A switching `a` is a baseline plus a shift of either sign; `z` and `t` are the same in every regime.
+- `LogisticNormalTransitions()` gives each participant their own transition matrix, pooled on the logit scale.
+- `initial_distribution="stationary"` starts each participant in the stationary distribution of their transition matrix.
+- nutpie (`hssm[nutpie]`) is the default sampler under partial pooling.
+- `plot_participant_regimes()` draws each participant's regime probabilities.
+- Known limits: LAN emissions, `p_outlier` in `switching_params` and a pooled switching `a` with K > 2 raise `NotImplementedError` under partial pooling. In the recovery runs, per-participant stay probabilities covered slightly fewer true values than their 90% intervals promise (98 of 120, math §9, decision 23).
 
 ---
 
