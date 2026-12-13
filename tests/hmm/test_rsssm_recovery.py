@@ -16,11 +16,8 @@ from __future__ import annotations
 
 import logging
 
-import jax
-import pytensor
 import pytest
 
-import hssm
 from hssm import RSSSM
 from hssm.hmm._recovery import (
     SLOW_TEST_SAMPLING,
@@ -30,7 +27,8 @@ from hssm.hmm._recovery import (
     simulate_rsssm_population,
 )
 
-pytestmark = pytest.mark.slow
+# Fit in float64, the precision the bounds were set in.
+pytestmark = [pytest.mark.slow, pytest.mark.usefixtures("pin_float64")]
 
 SEED = 1
 #: Trials per person: fewer than ``SLOW_TEST_SIZE``'s 150, to fit the allowance.
@@ -43,23 +41,6 @@ N_TRIALS = 100
 # t 0.029 on these people, under the bounds for a, z and t, so those catch only
 # gross regressions; coverage is the recovery check.
 MAX_RMSE = {"v": 0.71, "a": 0.34, "z": 0.092, "t": 0.11}
-
-
-@pytest.fixture(autouse=True, scope="module")
-def _float64():
-    """Fit in float64, the precision the bounds were set in.
-
-    Other test modules call ``hssm.set_floatX("float32")`` at import time,
-    which pytest runs at collection, so in a full run this module would
-    otherwise fit in float32. Module scope also covers module-scoped fit
-    fixtures. The previous setting is restored afterwards.
-    """
-    prev_floatx = pytensor.config.floatX
-    prev_x64 = jax.config.jax_enable_x64
-    hssm.set_floatX("float64", update_jax=True)
-    yield
-    hssm.set_floatX(prev_floatx)
-    jax.config.update("jax_enable_x64", prev_x64)
 
 
 def test_no_pooling_recovers_v_and_a_switching():

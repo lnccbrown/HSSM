@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import jax
 import numpy as np
 import pandas as pd
@@ -230,6 +232,23 @@ def make_panel(n_participants, t_each, seed=0, theta=None):
     return pd.concat(frames, ignore_index=True)
 
 
+@contextlib.contextmanager
+def _float64():
+    """Set PyTensor's floatX to float64 and turn on JAX's x64, then restore both.
+
+    Unlike ``hssm.set_floatX``, it writes no environment variables, so nothing
+    it sets outlives the block.
+    """
+    prev_floatx, prev_x64 = pytensor.config.floatX, jax.config.jax_enable_x64
+    pytensor.config.floatX = "float64"
+    jax.config.update("jax_enable_x64", True)
+    try:
+        yield
+    finally:
+        pytensor.config.floatX = prev_floatx
+        jax.config.update("jax_enable_x64", prev_x64)
+
+
 @pytest.fixture
 def pin_float64():
     """Run a test in float64, the precision its tolerances assume, then restore.
@@ -242,12 +261,20 @@ def pin_float64():
     which restores everything it changes (``hssm.set_floatX`` also writes
     environment variables that outlive the test).
     """
-    prev_floatx, prev_x64 = pytensor.config.floatX, jax.config.jax_enable_x64
-    pytensor.config.floatX = "float64"
-    jax.config.update("jax_enable_x64", True)
-    yield
-    pytensor.config.floatX = prev_floatx
-    jax.config.update("jax_enable_x64", prev_x64)
+    with _float64():
+        yield
+
+
+@pytest.fixture(scope="module")
+def pin_float64_module():
+    """Pin float64 as :func:`pin_float64` does, until the module's last test.
+
+    For a module-scoped fixture that fits a model, which pytest sets up before
+    any function-scoped fixture, so before :func:`pin_float64`: the fit fixture
+    requests this one.
+    """
+    with _float64():
+        yield
 
 
 def random_stochastic(rng, shape):
