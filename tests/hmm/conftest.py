@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 
 import jax
 import numpy as np
@@ -14,6 +15,7 @@ import pytest
 import xarray as xr
 
 import hssm
+from hssm.hmm._recovery import convergence_report, recovery_report
 from hssm.hmm.specs import NoPooling
 from hssm.likelihoods import DDM
 
@@ -24,6 +26,8 @@ TUTORIAL_TRUE_PARAMS = {
 }
 TUTORIAL_P = np.array([[0.95, 0.05], [0.10, 0.90]])
 TUTORIAL_PI0 = np.array([0.8, 0.2])
+
+_log = logging.getLogger(__name__)
 
 # PyTensor's own mode and C++ compiler, read before `_python_vm` overrides them.
 _COMPILED_FLAGS = {"mode": pytensor.config.mode, "cxx": pytensor.config.cxx}
@@ -249,6 +253,36 @@ def pin_float64_module():
     """
     with _float64():
         yield
+
+
+def assert_loose_recovery(idata, truth, max_rmse, group_vars, person_vars):
+    """Assert the slow tests' loose recovery (design §11.2) on ``max_rmse``'s blocks.
+
+    In each block: at least half the true values inside their equal-tailed 90%
+    intervals and a posterior-mean RMSE below the block's bound.  Every R-hat of
+    ``group_vars`` and ``person_vars`` must be below 1.1.  Logs the coverage
+    counts, RMSEs, divergences and largest R-hats, and returns the recovery and
+    convergence reports.
+    """
+    rec = recovery_report(idata, truth, blocks=tuple(max_rmse))
+    counts = {
+        name: (f"{b['n_covered']}/{b['n_values']}", round(b["rmse"], 3))
+        for name, b in rec.items()
+    }
+    conv = convergence_report(idata, group_vars, person_vars)
+    _log.info(
+        "coverage and RMSE %s; divergences %d; max R-hat group %.3f, person %.3f",
+        counts,
+        conv["divergences"],
+        conv["group"]["max_rhat"],
+        conv["person"]["max_rhat"],
+    )
+    for name, bound in max_rmse.items():
+        assert rec[name]["n_covered"] >= rec[name]["n_values"] / 2, counts
+        assert rec[name]["rmse"] < bound, counts
+    for level in ("group", "person"):
+        assert conv[level]["max_rhat"] < 1.1, conv[level]["worst"]
+    return rec, conv
 
 
 def random_stochastic(rng, shape):
