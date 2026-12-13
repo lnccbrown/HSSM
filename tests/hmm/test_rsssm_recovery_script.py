@@ -18,6 +18,8 @@ import xarray as xr
 from hssm.hmm._recovery import gate_report, simulate_rsssm_population
 from scripts import rsssm_recovery as script
 
+from .conftest import draws_around, fit_like
+
 N, T = 10, 20
 
 
@@ -31,20 +33,11 @@ def _fit(truth, rng, pooling="none", divergences=0, n_chains=4, n_draws=400):
     if pooling == "full":
         values = {k: v[0] for k, v in values.items()}
     values["P"] = truth.P[0]
-    data_vars = {}
-    for name, value in values.items():
-        value = np.asarray(value, dtype=float)
-        noise = rng.standard_normal((n_chains, n_draws, *value.shape))
-        dims = ("chain", "draw", *(f"{name}_dim_{i}" for i in range(value.ndim)))
-        data_vars[name] = (dims, value + 0.02 * noise)
-    diverging = np.zeros((n_chains, n_draws), dtype=bool)
-    diverging.flat[:divergences] = True
-    return xr.DataTree.from_dict(
-        {
-            "posterior": xr.Dataset(data_vars),
-            "sample_stats": xr.Dataset({"diverging": (("chain", "draw"), diverging)}),
-        }
-    )
+    draws = {
+        name: draws_around(value, 0.02, rng, n_chains, n_draws)
+        for name, value in values.items()
+    }
+    return fit_like(draws, divergences, n_chains, n_draws)
 
 
 def _write(tmp_path, truth, seed, *, pooling="none", divergences=0, name=None):
