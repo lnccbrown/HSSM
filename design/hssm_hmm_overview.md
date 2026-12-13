@@ -79,7 +79,7 @@ The full design document explains how each deferred feature plugs in — they're
 
 ---
 
-## In 0.7.0: hierarchical RSSSM
+## In 0.8.0: hierarchical RSSSM
 
 Experimental and opt-in; full and no pooling keep their numbers. The plan is §11 of [hssm_hmm.md](./hssm_hmm.md), and the math and the evidence are in [hssm_hmm_math.md](./hssm_hmm_math.md).
 
