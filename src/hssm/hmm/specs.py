@@ -109,9 +109,10 @@ class LogisticNormalTransitions:
     The default priors are ``switch_logit_mu ~ Normal(-2.303, 1)``, centred at
     ``log(2 / 20)`` so that at zero spread the matrix is the mean of the
     default :class:`StickyDirichlet` for any K, and ``switch_logit_sigma ~
-    HalfNormal(0.5)``.  ``priors`` replaces them by node name, as in
-    :class:`PartialPooling`.  The posterior holds each participant's ``P``,
-    shape ``(N, K, K)``.  The spread starts at 0.1.
+    HalfNormal(1)``, which leaves room for stay probabilities that differ
+    widely between participants (math doc §9).  ``priors`` replaces them by
+    node name, as in :class:`PartialPooling`.  The posterior holds each
+    participant's ``P``, shape ``(N, K, K)``.  The spread starts at 0.1.
     """
 
     priors: dict[str, Any] = field(default_factory=dict)
@@ -307,10 +308,16 @@ class NoPooling:
     """
 
 
-#: How a pooled positive increment (v's gap between consecutive regimes, a's
-#: shift between regimes) is distributed across participants.
-GapDistribution = Literal["lognormal", "halfnormal", "softplus"]
-_GAP_DISTRIBUTIONS: tuple[str, ...] = ("lognormal", "halfnormal", "softplus")
+#: How a pooled increment (v's gap between consecutive regimes, a's shift
+#: between regimes) is distributed across participants.  v's gaps are always
+#: positive; a's shift is signed under ``"truncated"``, the default.
+GapDistribution = Literal["truncated", "lognormal", "halfnormal", "softplus"]
+_GAP_DISTRIBUTIONS: tuple[str, ...] = (
+    "truncated",
+    "lognormal",
+    "halfnormal",
+    "softplus",
+)
 
 
 @dataclass
@@ -330,12 +337,20 @@ class PartialPooling:
         given: naming them keeps a call's meaning as more parameters become
         poolable.  Poolable: ``v``, ``a``, ``z``, ``t``.
     gap
-        Distribution of each participant's positive increments: v's gap
-        between consecutive regimes, which keeps each participant's ``v``
-        ordered by construction, and a's shift between regimes when ``a``
-        switches.  ``"lognormal"`` (``exp(mu + sigma * eps)``),
-        ``"halfnormal"`` (``sigma * |eps|``, mass near zero) or ``"softplus"``
-        (``softplus(mu + sigma * eps)``).
+        Distribution of each participant's increments: v's gap between
+        consecutive regimes, which keeps each participant's ``v`` ordered by
+        construction, and a's shift between regimes when ``a`` switches.
+        ``"truncated"`` (the default) draws v's gaps from ``N(v_gap_mu,
+        v_gap_sigma)`` truncated at zero, through its quantile function, and
+        a signed shift ``a_shift_mu + a_shift_sigma * eps`` for ``a``.  A
+        participant's regimes may then coincide, in the limit of a very
+        negative offset, while a's shift and the transition matrix's rows
+        stay attached to the ordered regimes.  The alternatives draw both
+        increments from one positive distribution, a's shift with the fixed
+        sign ``shift_direction``: ``"lognormal"`` (``exp(mu + sigma * eps)``),
+        ``"halfnormal"`` (``sigma * |eps|``, mass near zero) or
+        ``"softplus"`` (``softplus(mu + sigma * eps)``).  The math doc §9
+        records the recovery checks behind the default.
     shift_direction
         When ``a`` both switches and is pooled (K = 2), the sign of
         ``log a(n, 1) - log a(n, 0)`` for every participant: ``"asc"`` for
@@ -343,7 +358,9 @@ class PartialPooling:
         It is fixed, not estimated, so that it cannot bring back the swapped
         labelling: a participant whose true shift has the other sign gets a
         shift near zero (or, if their regimes are hard to tell apart, may be
-        fitted with the regimes swapped).
+        fitted with the regimes swapped).  Under ``gap="truncated"`` the
+        shift is signed and this is only the sign convention of
+        ``a_shift_mu``.
     priors
         Optional priors for the population nodes, keyed by node name (e.g.
         ``{"v_sigma": {"name": "HalfNormal", "sigma": 0.5}}``), as prior dicts
@@ -362,7 +379,7 @@ class PartialPooling:
     """
 
     params: tuple[str, ...]
-    gap: GapDistribution = "lognormal"
+    gap: GapDistribution = "truncated"
     shift_direction: Literal["asc", "desc"] = "asc"
     priors: dict[str, Any] = field(default_factory=dict)
 
