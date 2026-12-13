@@ -245,6 +245,7 @@ def test_stationary_start_per_participant(panel):
     P = eval_at_point(model, model.pymc_model["P"], point)
     pi0 = eval_at_point(model, model.pymc_model["pi0"], point)
     assert pi0.shape == (N_PEOPLE, 3)
+    np.testing.assert_allclose(pi0.sum(axis=-1), 1.0, rtol=1e-14)
     np.testing.assert_allclose(np.einsum("nj,njk->nk", pi0, P), pi0, atol=1e-14)
 
 
