@@ -285,6 +285,36 @@ def assert_loose_recovery(idata, truth, max_rmse, group_vars, person_vars):
     return rec, conv
 
 
+def fit_like(draws: dict, divergences=0, n_chains=4, n_draws=500):
+    """A DataTree with the given posterior draws and a diverging stat.
+
+    Each value of ``draws`` is ``(chain, draw, ...)``.  The first ``divergences``
+    draws, counting chain by chain, are marked diverging.
+    """
+    data_vars = {}
+    for name, value in draws.items():
+        dims = ("chain", "draw", *(f"{name}_dim_{i}" for i in range(value.ndim - 2)))
+        data_vars[name] = (dims, value)
+    diverging = np.zeros((n_chains, n_draws), dtype=bool)
+    diverging.flat[:divergences] = True
+    return xr.DataTree.from_dict(
+        {
+            "posterior": xr.Dataset(data_vars),
+            "sample_stats": xr.Dataset({"diverging": (("chain", "draw"), diverging)}),
+        }
+    )
+
+
+def draws_around(truth_value, sd, rng, n_chains=4, n_draws=500, shift=0.0):
+    """Fake draws ``(n_chains, n_draws, ...)``: the value plus ``shift`` plus noise.
+
+    The noise is normal with SD ``sd``, from one call to ``rng``.
+    """
+    value = np.asarray(truth_value, dtype=float)
+    noise = rng.standard_normal((n_chains, n_draws, *value.shape))
+    return value + shift + sd * noise
+
+
 def random_stochastic(rng, shape):
     """Random row-stochastic arrays of ``shape``, entries bounded away from 0."""
     raw = rng.uniform(0.05, 1.0, size=shape)
