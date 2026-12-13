@@ -1394,7 +1394,7 @@ flowchart LR
 - **Small v gaps:** settled by a truncated-normal gap (math §9, decision 12).
 - **a's shift for K > 2:** pooling a switching a with K > 2 raises `NotImplementedError`.
 - **`p_outlier` comes out high under the lapse mixture:** 0.079 (90%: 0.072–0.087) against 0.05, with 5.3% lapses realised, for one inferred `p_outlier` shared by all regimes and people (the spike's converged lapse fit: one global d, seed 4), a form RSSSM rejects. The cause is not established; HSSM's lapse term omits 1/n_choices on the response (#1323). It bears on any inferred `p_outlier`, including 0.6.0's switching one; no PR of this release infers `p_outlier` under partial pooling.
-- **Same-sign shifts when true shifts have both signs:** they mislabelled people on the mixed-sign population, so the default shift is signed (math §9, decision 11).
+- **Same-sign shifts when true shifts have both signs:** they mislabelled people on the mixed-sign population, so the default shift is signed. Chains can still disagree on the labels of a small-gap person whose shift has the minority sign (math §9, decision 11).
 - **Gate 3 at a logit spread of 1.0:** two thresholds missed; whether the release ships the per-person P with both documented is for a maintainer to decide (math §9, decision 23).
 - **LAN emissions under partial pooling:** `NotImplementedError` in this release.
 - **Gate 1 for no pooling:** today's no pooling fails it at target size (PR 1, #1560). Seeds 3 and 5 hold swapped labels for one small-gap person each, and a covers 167/200 against 170. No threshold change passes it. A maintainer decides whether it becomes a reported baseline (math §9, decision 22), which lets PR 3 proceed.
