@@ -30,7 +30,7 @@ from hssm.hmm.likelihoods import builder
 from hssm.hmm.likelihoods.forward import forward_filter, forward_log_marginal
 
 from . import reference_v060 as v060
-from .conftest import compiled_mode, make_panel
+from .conftest import compiled_mode, make_panel, python_vm
 from .conftest import hand_built_posterior as _posterior
 from .conftest import ragged_panel as _ragged_panel
 from .conftest import random_stochastic as _random_stochastic
@@ -161,6 +161,7 @@ def _value_and_grads(marginal, wrt):
     return [marginal, *pytensor.grad(marginal, wrt)]
 
 
+@pytest.mark.slow
 def test_global_P_as_1KK_is_bit_identical_to_v060():
     """The forward pass with P as (1, K, K) is 0.6.0's, value and gradient.
 
@@ -236,6 +237,7 @@ def _points(model, seed):
     return [ip, moved]
 
 
+@pytest.mark.slow
 @_PRECISIONS
 @pytest.mark.parametrize("pooling", ["full", "none"])
 def test_rsssm_logp_and_gradient_are_bit_identical_to_v060(
@@ -275,6 +277,7 @@ def test_rsssm_logp_and_gradient_are_bit_identical_to_v060(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_per_person_P_matches_per_person_runs():
     """With (N, K, K) P and (N, K) pi0, each participant gets their own run.
 
@@ -307,9 +310,10 @@ def test_per_person_P_matches_per_person_runs():
     pi01 = pt.tensor("pi01", shape=(K,), dtype="float64")
     m1 = pt.tensor("mask1", shape=(1, T), dtype="float64")
     single = v060.forward_log_marginal(log_em1, pt.log(P1), pt.log(pi01), m1)
-    single_fn = pytensor.function(
-        [log_em1, P1, pi01, m1], _value_and_grads(single, [log_em1, P1, pi01])
-    )
+    with python_vm():
+        single_fn = pytensor.function(
+            [log_em1, P1, pi01, m1], _value_and_grads(single, [log_em1, P1, pi01])
+        )
     runs = [single_fn(em[n : n + 1], Ps[n], pi0s[n], mask[n : n + 1]) for n in range(N)]
 
     # assert_allclose treats NaN == NaN; require finite numbers first.

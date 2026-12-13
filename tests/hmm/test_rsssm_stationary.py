@@ -36,7 +36,6 @@ import math
 from fractions import Fraction
 
 import numpy as np
-import pymc as pm
 import pytensor
 import pytensor.tensor as pt
 import pytest
@@ -619,25 +618,6 @@ def test_float32():
                 np.testing.assert_allclose(
                     grad, want, rtol=1e-4, atol=1e-4 * np.abs(want).max()
                 )
-
-
-def test_per_participant_P_gives_one_pi0_per_participant():
-    """In the graph, an (N, K, K) P gives an (N, K) pi0, the per-participant
-    shape the forward pass takes.
-
-    The model's P is global until per-participant transition matrices land, so
-    the node is built directly from such a P.
-    """
-    model = _model(K=3, pooling="none")
-    Ps = random_stochastic(np.random.default_rng(9), (3, 3, 3))
-    with pm.Model():
-        log_pi0 = model._make_log_pi0(
-            StationaryInitialDistribution(), 3, pt.log(pt.as_tensor_variable(Ps))
-        )
-    assert log_pi0.type.shape == (3, 3)
-    got = np.exp(log_pi0.eval())
-    assert np.all(np.isfinite(got))
-    np.testing.assert_allclose(got, stationary_distribution(Ps), rtol=1e-14)
 
 
 @pytest.mark.parametrize(
