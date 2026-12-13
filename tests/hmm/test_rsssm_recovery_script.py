@@ -20,6 +20,7 @@ from hssm.hmm._recovery import (
     TARGET_SIZE,
     RecoveryPopulation,
     gate_report,
+    judged_nodes,
     simulate_rsssm_population,
 )
 from scripts import rsssm_recovery as script
@@ -60,7 +61,7 @@ def _fit(truth, rng, pooling="none", divergences=0, n_chains=4, n_draws=400):
 def _write(tmp_path, truth, seed, *, pooling="none", divergences=0, name=None):
     rng = np.random.default_rng(seed)
     fit = _fit(truth, rng, pooling, divergences)
-    group, person = script._nodes(pooling, fit["posterior"].to_dataset())
+    group, person = judged_nodes(pooling, fit["posterior"].to_dataset())
     probs = np.broadcast_to(truth.regimes, (4, N, T)).astype(float)
     report = gate_report(
         fit, truth, group_vars=group, person_vars=person, regime_probs=probs
@@ -185,9 +186,9 @@ def test_lapses_are_fitted_with_rsssm_fixed_mixture():
 def test_pi0_is_judged_at_group_level_when_estimated():
     params = {p: ("n", [0.0]) for p in ("v", "a", "z", "t")}
     post = xr.Dataset({"P": ("x", [0.0]), "pi0": ("y", [0.5]), **params})
-    assert script._nodes("none", post) == (["P", "pi0"], ["v", "a", "z", "t"])
-    assert script._nodes("none", post.drop_vars("pi0"))[0] == ["P"]
-    assert script._nodes("full", post)[1] == []
+    assert judged_nodes("none", post) == (["P", "pi0"], ["v", "a", "z", "t"])
+    assert judged_nodes("none", post.drop_vars("pi0"))[0] == ["P"]
+    assert judged_nodes("full", post)[1] == []
 
 
 def _draws(name, *shape):
@@ -209,15 +210,15 @@ def test_per_person_P_and_its_pi0_are_judged_per_person():
     )
     population = ["switch_logit_mu", "switch_logit_sigma"]
     params = ["v", "a", "z", "t"]
-    assert script._nodes("none", post) == (population, [*params, "P", "pi0"])
-    assert script._nodes("full", post) == (population + params, ["P", "pi0"])
-    assert script._nodes("partial", post, ["v", "a"]) == (
+    assert judged_nodes("none", post) == (population, [*params, "P", "pi0"])
+    assert judged_nodes("full", post) == (population + params, ["P", "pi0"])
+    assert judged_nodes("partial", post, ["v", "a"]) == (
         population + ["z", "t"],
         ["v", "a", "P", "pi0"],
     )
     # A single pi0 (an estimated Dirichlet) stays at the group level.
     one_pi0 = post.assign(pi0=_draws("pi0_one", 2))
-    assert script._nodes("none", one_pi0) == (population + ["pi0"], [*params, "P"])
+    assert judged_nodes("none", one_pi0) == (population + ["pi0"], [*params, "P"])
 
 
 def test_device_count_follows_chains_unless_set(monkeypatch):
