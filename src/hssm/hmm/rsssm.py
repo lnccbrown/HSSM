@@ -55,6 +55,7 @@ from .specs import (
 )
 from .utils import (
     check_prior_supported,
+    is_fixed_scalar,
     log_stationary_distribution,
     make_prior_rv,
     pad_and_align_to_T_max,
@@ -94,19 +95,6 @@ def _bounds_based_prior(bounds: tuple[float, float] | None) -> dict[str, Any]:
     if lo_inf and not hi_inf:  # (-inf, hi]
         return {"name": "Normal", "mu": hi - 1.0, "sigma": 2.0}
     return {"name": "Uniform", "lower": float(lo), "upper": float(hi)}
-
-
-def _is_fixed_scalar(spec: Any) -> bool:
-    """Return whether ``spec`` is a scalar *fixed* value for a parameter.
-
-    ``np.number`` is included so numpy scalars (e.g. ``np.float32(0.8)``, which
-    unlike ``np.float64`` is not a ``float`` subclass) fix the parameter rather
-    than silently falling through to an inferred RV.  Booleans are excluded even
-    though ``bool`` subclasses ``int``.
-    """
-    return isinstance(spec, (int, float, np.number)) and not isinstance(
-        spec, (bool, np.bool_)
-    )
 
 
 def _ascending_initval(
@@ -969,14 +957,14 @@ class RSSSM(HSSMBase):
         in_switching = name in self.switching_params
         is_anchor = anchor is not None and anchor.name == name
 
-        is_fixed_scalar = _is_fixed_scalar(spec)
-        is_fixed_vector = isinstance(spec, (list, tuple, np.ndarray))
+        fixed_scalar = is_fixed_scalar(spec)
+        fixed_vector = isinstance(spec, (list, tuple, np.ndarray))
 
         # Anything that is not a fixed value or a prior would silently fall
         # through to "inferred with the default prior" — a numpy scalar meant to
         # fix the parameter, or a string, would quietly become an RV.
         if spec is not None and not (
-            is_fixed_scalar or is_fixed_vector or isinstance(spec, (dict, bmb.Prior))
+            fixed_scalar or fixed_vector or isinstance(spec, (dict, bmb.Prior))
         ):
             raise TypeError(
                 f"Unsupported input for {name!r} of type {type(spec).__name__}: "
@@ -988,7 +976,7 @@ class RSSSM(HSSMBase):
         # The three modes are mutually exclusive: a parameter listed in
         # switching_params (inferred per regime) must not also be handed a fixed
         # value — that silently collapses the regime structure.
-        if in_switching and (is_fixed_scalar or is_fixed_vector):
+        if in_switching and (fixed_scalar or fixed_vector):
             raise ValueError(
                 f"{name!r} is in switching_params (inferred per regime) but was "
                 f"also given a fixed value {spec!r}. Pass a prior dict / bmb.Prior "
@@ -999,13 +987,13 @@ class RSSSM(HSSMBase):
         # Fixed value(s) supplied directly.  Under no pooling the emission
         # builder expects per-participant shapes (shared -> (N,), per-regime ->
         # (N, K)), so broadcast the global fixed value across participants.
-        if is_fixed_scalar:
+        if fixed_scalar:
             val = float(spec)  # type: ignore[arg-type]
             self._check_fixed_in_bounds(name, val, bounds)
             if is_no_pooling:
                 return pt.as_tensor_variable(np.full(N, val)), False
             return pt.as_tensor_variable(val), False
-        if is_fixed_vector:
+        if fixed_vector:
             arr = np.asarray(spec, dtype=float)
             if arr.shape != (K,):
                 raise ValueError(

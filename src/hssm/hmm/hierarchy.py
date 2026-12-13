@@ -35,6 +35,7 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
+from ..defaults import INITVAL_SETTINGS
 from .utils import make_prior_rv
 
 if TYPE_CHECKING:
@@ -57,10 +58,10 @@ POOLABLE_SUPPORT: dict[str, tuple[float, float]] = {
 #: lesson against a degenerate mode with a runaway spread; math doc §6).
 INIT_SPREAD = 0.1
 
-#: Starting value of each participant's ``t``, as under no pooling (HSSM's
-#: ``INITVAL_SETTINGS``): below every response time, so no trial starts at the
-#: log-density floor.
-INIT_T = 0.025
+#: Starting value of each participant's ``t``: HSSM's default initial value
+#: (``INITVAL_SETTINGS``), as under no pooling. It lies below every response
+#: time, so no trial starts at the log-density floor.
+INIT_T = float(INITVAL_SETTINGS[None]["t"])
 
 _HALF_NORMAL_MEAN = float(np.sqrt(2.0 / np.pi))
 # Gauss-Hermite rule for the population mean of a softplus-normal increment.

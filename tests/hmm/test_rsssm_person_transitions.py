@@ -301,3 +301,9 @@ def test_defaults_to_nutpie(panel):
         data=panel, model="ddm", K=2, switching_params=["v"], pooling="none"
     )
     assert global_P._resolve_nuts_sampler(None) == "numpyro"
+
+
+def test_lan_emissions_raise(panel):
+    """Per-person P is untested with LAN emissions, so it raises before any build."""
+    with pytest.raises(NotImplementedError, match="untested in hierarchical models"):
+        _model(panel, loglik_kind="approx_differentiable")
