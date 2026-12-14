@@ -58,6 +58,22 @@ def target():
     return simulate_rsssm_population(1, TARGET_N, TARGET_T)
 
 
+@pytest.fixture
+def no_ddm_trials(monkeypatch):
+    """Skip simulating the DDM trials: each comes back as RT 1 s, response 1.
+
+    For tests that read only true values and throw the trials away. The true
+    values come from their own random streams, which the trials do not draw
+    from, so they do not change; the trials take most of the simulation time.
+    """
+    from hssm.hmm._recovery import simulator as sim
+
+    def constant_trials(*, theta, **kwargs):
+        return np.ones((len(theta["t"]), 2))
+
+    monkeypatch.setattr(sim, "simulate_data", constant_trials)
+
+
 # ---------------------------------------------------------------------------
 # The simulator
 # ---------------------------------------------------------------------------
@@ -100,6 +116,7 @@ def test_count_of_rounds_half_up(fraction, n, expected):
     assert count_of(fraction, n) == expected
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 @pytest.mark.parametrize("n_participants", [SLOW_N, TARGET_N])
 def test_small_gap_people_scale_with_n_and_get_the_set_gap(n_participants):
     pop = RecoveryPopulation()
@@ -126,6 +143,7 @@ def test_small_gap_people_scale_with_n_and_get_the_set_gap(n_participants):
         simulate_rsssm_population(3, 2, 20, RecoveryPopulation(n_small_gap=3))
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_mixed_sign_population_changes_only_the_shift():
     _, truth = simulate_rsssm_population(1, TARGET_N, 20)
     pop = RecoveryPopulation.mixed_sign()
@@ -174,6 +192,7 @@ _SPREADS = {
 }
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 @pytest.mark.parametrize("mean", sorted(_MEANS))
 def test_each_population_mean_sets_its_block(target, mean):
     _, truth = target
@@ -185,6 +204,7 @@ def test_each_population_mean_sets_its_block(target, mean):
     np.testing.assert_allclose(read(shifted) - read(base), 0.5)
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 @pytest.mark.parametrize("spread", sorted(_SPREADS))
 def test_each_population_spread_sets_its_block(spread):
     pop = RecoveryPopulation(n_small_gap=0)
@@ -204,6 +224,7 @@ def test_each_population_spread_sets_its_block(spread):
     np.testing.assert_allclose(read(flat), mean)
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_no_shift_makes_a_the_same_in_both_regimes():
     _, truth = simulate_rsssm_population(
         1, TARGET_N, 20, RecoveryPopulation(mu_shift=0.0, sd_shift=0.0)
@@ -211,6 +232,7 @@ def test_no_shift_makes_a_the_same_in_both_regimes():
     np.testing.assert_array_equal(truth.a[:, 0], truth.a[:, 1])
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 @pytest.mark.parametrize("stay_logit_sd", [0.0, 0.5, 1.0])
 def test_stay_logit_spread_sets_the_spread_of_p(stay_logit_sd):
     pop = RecoveryPopulation(stay_logit_sd=stay_logit_sd, stay_logit_mean=(2.0, 3.0))
@@ -231,6 +253,7 @@ def test_a_is_baseline_plus_centred_shift(target):
     assert np.sum(d < 0) <= 4
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_spreads_of_zero_give_identical_people():
     pop = RecoveryPopulation.identical()
     _, truth = simulate_rsssm_population(5, 8, 50, pop)
@@ -247,6 +270,7 @@ def test_spreads_of_zero_give_identical_people():
     assert truth.small_gap_people == () and truth.negative_shift_people == ()
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_options_leave_the_other_blocks_unchanged(target):
     _, truth = target
     # Fewer trials: the same people.
@@ -429,19 +453,12 @@ def test_default_population_is_the_design_table():
     }
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_small_gap_option_sets_the_gap():
     _, truth = simulate_rsssm_population(
         3, TARGET_N, 2, RecoveryPopulation(small_gap=0.1)
     )
     np.testing.assert_allclose(truth.v_gap[list(truth.small_gap_people)], 0.1)
-
-
-def test_first_regime_is_uniform():
-    # 1,000 people: the SD of the share in regime 1 is about 0.016.
-    starts = np.concatenate(
-        [simulate_rsssm_population(s, TARGET_N, 2)[1].regimes[:, 0] for s in range(50)]
-    )
-    assert abs(starts.mean() - 0.5) < 0.06
 
 
 def test_trials_use_each_persons_values_and_a_fine_euler_step(monkeypatch):

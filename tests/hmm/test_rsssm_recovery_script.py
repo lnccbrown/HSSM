@@ -15,7 +15,13 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from hssm.hmm._recovery import gate_report, simulate_rsssm_population
+from hssm.hmm._recovery import (
+    TARGET_SAMPLING,
+    TARGET_SIZE,
+    RecoveryPopulation,
+    gate_report,
+    simulate_rsssm_population,
+)
 from scripts import rsssm_recovery as script
 
 N, T = 10, 20
@@ -24,6 +30,17 @@ N, T = 10, 20
 @pytest.fixture(scope="module")
 def truths():
     return {seed: simulate_rsssm_population(seed, N, T)[1] for seed in (1, 2, 3)}
+
+
+def test_script_defaults_are_the_librarys():
+    """The script re-types the library's settings and must keep them.
+
+    Importing ``hssm.hmm._recovery`` starts JAX, which must wait until
+    ``_set_host_devices`` has run, so the script cannot import them at the top.
+    """
+    assert TARGET_SIZE.items() <= script.DATA_SETTINGS.items()
+    assert TARGET_SAMPLING.items() <= script.FIT_SETTINGS.items()
+    assert script._DEFAULT_STAY_LOGIT_SD == RecoveryPopulation().stay_logit_sd
 
 
 def _fit(truth, rng, pooling="none", divergences=0, n_chains=4, n_draws=400):
