@@ -1,16 +1,17 @@
 """RSSSM under nutpie, the sampler of the ``hssm[nutpie]`` extra (#957).
 
-Fast tests sample a few draws with ``nuts_sampler="nutpie"`` and check each
+Three tests sample a few draws with ``nuts_sampler="nutpie"`` and check each
 draw's log-density, as nutpie recorded it, against PyMC's ``logp`` of the same
 model: a sampler that dropped the ``hmm_loglik`` Potential would sample the
-prior.  They cover the analytical DDM and a LAN on ``backend="pytensor"`` on
-nutpie's default Numba backend, and a LAN on ``backend="jax"`` on nutpie's JAX
-backend (``backend="jax"`` in ``sample()``), where the gradient is checked too.
+prior.  The fast one covers the analytical DDM on nutpie's default Numba
+backend; two slow ones cover a LAN on ``backend="pytensor"`` on the same
+backend, and a LAN on ``backend="jax"`` on nutpie's JAX backend
+(``backend="jax"`` in ``sample()``), where the gradient is checked too.
 On nutpie's Numba backend the JAX LAN op runs in Numba's object mode, as it does
 under PyMC's own NUTS: it works, but slowly (checked by hand; not tested here).
 
-The slow tests fit the tutorial model under nutpie and compare its posterior
-with a long numpyro run, committed with its data in ``tests/fixtures``
+The other slow tests fit the tutorial model under nutpie and compare its
+posterior with a long numpyro run, committed with its data in ``tests/fixtures``
 (``scripts/make_rsssm_nutpie_reference.py`` writes both), within Monte Carlo
 error.
 
@@ -20,54 +21,30 @@ The LAN networks come from ``tests/fixtures`` rather than the Hugging Face Hub
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import logging
-import os
 import re
 from pathlib import Path
 
 import arviz as az
-import jax
 import numpy as np
 import nutpie
 import pandas as pd
-import pytensor
 import pytest
 
-import hssm
 from hssm import RSSSM
 
-from .conftest import TUTORIAL_TRUE_PARAMS, compiled_mode
+from .conftest import TUTORIAL_TRUE_PARAMS, compiled_mode, python_vm
+
+# The checks compare at float64 precision, and the slow tests' RMSE bounds were
+# measured there; tutorial_fit pins float64 for its module-scoped fit.
+pytestmark = pytest.mark.usefixtures("pin_float64")
 
 _logger = logging.getLogger(__name__)
 
 N_DRAWS = 20
 N_CHAINS = 2
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _float64():
-    """Build and sample this module's models in float64, then restore the state.
-
-    pytest imports every test module before it runs any, and several call
-    ``hssm.set_floatX("float32")`` at import, so in a full run the models here
-    would otherwise be float32 (as ``tests/addm/conftest.py`` explains). The
-    checks compare at float64 precision, and the slow tests' RMSE bounds were
-    measured there. Module-scoped, so it is in place before ``tutorial_fit``.
-    """
-    prev_floatx = pytensor.config.floatX
-    prev_x64 = jax.config.jax_enable_x64
-    prev_flags = os.environ.get("PYTENSOR_FLAGS")
-    hssm.set_floatX("float64", update_jax=True)
-    yield
-    pytensor.config.floatX = prev_floatx
-    jax.config.update("jax_enable_x64", prev_x64)
-    if prev_flags is None:
-        os.environ.pop("PYTENSOR_FLAGS", None)
-    else:
-        os.environ["PYTENSOR_FLAGS"] = prev_flags
 
 
 @pytest.fixture
@@ -147,7 +124,7 @@ def _assert_recorded_logp_matches_pymc(model, idata, *, gradient=False):
         recorded.append(stats["gradient"].values.reshape(-1, len(labels))[:, order])
         outputs.append(pymc_model.dlogp())
 
-    with compiled_mode() if gradient else contextlib.nullcontext():
+    with compiled_mode() if gradient else python_vm():
         fn = pymc_model.compile_fn(
             outputs, inputs=pymc_model.value_vars, on_unused_input="ignore"
         )
@@ -172,6 +149,7 @@ def test_nutpie_analytical(small_single_participant):
     _assert_recorded_logp_matches_pymc(model, idata)
 
 
+@pytest.mark.slow
 def test_nutpie_lan_pytensor(small_single_participant, local_lan_networks):
     """A LAN on ``backend="pytensor"`` compiles to PyTensor ops: Numba runs it."""
     model = RSSSM(
@@ -187,6 +165,7 @@ def test_nutpie_lan_pytensor(small_single_participant, local_lan_networks):
     _assert_recorded_logp_matches_pymc(model, idata)
 
 
+@pytest.mark.slow
 def test_nutpie_lan_jax_on_nutpies_jax_backend(
     small_single_participant, local_lan_networks, monkeypatch
 ):
@@ -301,7 +280,7 @@ def posterior_summary(idata) -> pd.DataFrame:
 
 
 @pytest.fixture(scope="module")
-def tutorial_fit():
+def tutorial_fit(pin_float64_module):
     """Fit the tutorial model once with nutpie, shared by the slow tests."""
     model = tutorial_fit_model(load_tutorial_fit_data())
     return model.sample(
