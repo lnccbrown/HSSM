@@ -1,7 +1,13 @@
 import numpy as np
+import pandas as pd
+import pymc as pm
 import pytest
 import hssm
 import logging
+import os
+import subprocess
+import sys
+from copy import deepcopy
 
 from hssm.param.utils import _clamp_default_initval_to_bounds
 
@@ -176,6 +182,131 @@ def test_valid_link_settings_preserve_regression_initvals(
     assert "a_Intercept" not in model._initvals
     np.testing.assert_allclose(
         model._initvals["a_Intercept_centered"], expected_initval
+    )
+
+
+_USER_V_PRIOR = {"name": "Normal", "mu": 1.0, "sigma": 0.5, "initval": 1.0}
+
+
+@pytest.mark.parametrize(
+    ("spec", "name", "truncated", "expected"),
+    [
+        pytest.param(
+            {
+                "t": {
+                    "name": "TruncatedNormal",
+                    "mu": 0.1,
+                    "sigma": 0.1,
+                    "lower": 0.0,
+                    "upper": 0.5,
+                    "initval": 0.1,
+                }
+            },
+            "t",
+            True,
+            0.1,
+            id="bounded-t",
+        ),
+        # `v` is the parent, whose prior is not wrapped in a regression dict.
+        pytest.param({"v": _USER_V_PRIOR}, "v", False, 1.0, id="parent-v"),
+        pytest.param(
+            {"include": [{"name": "v", "prior": _USER_V_PRIOR, "bounds": (-3, 3)}]},
+            "v",
+            True,
+            1.0,
+            id="bounded-parent-v",
+        ),
+    ],
+)
+def test_postprocessing_preserves_user_initvals(
+    cavanagh_test, spec, name, truncated, expected
+):
+    """A user initval survives postprocessing, with or without bounds."""
+    model = hssm.HSSM(
+        data=cavanagh_test.iloc[:12],
+        model="ddm",
+        p_outlier=0.0,
+        prior_settings=None,
+        process_initvals=True,
+        initval_jitter=0.0,
+        **spec,
+    )
+
+    assert model.params[name].prior.is_truncated is truncated
+    np.testing.assert_allclose(model.initvals[name], expected, rtol=1e-6)
+
+
+_BOUNDED_T_INTERCEPT = {
+    "Intercept": hssm.Prior("Normal", mu=0.3, sigma=0.1, bounds=(0, 2), initval=0.2),
+    "theta": {"name": "Normal", "mu": 0.0, "sigma": 0.05},
+}
+# Bambi applies a `common` wildcard to every common term, the intercept included.
+_COMMON_T_PRIOR = {
+    "common": {"name": "Normal", "mu": 0.3, "sigma": 0.05, "initval": 0.3}
+}
+
+
+@pytest.mark.parametrize("t_is_parent", [True, False], ids=["t-parent", "v-parent"])
+@pytest.mark.parametrize(
+    ("t_prior", "expected"),
+    [
+        pytest.param(_BOUNDED_T_INTERCEPT, 0.2, id="bounded-intercept"),
+        pytest.param(_COMMON_T_PRIOR, 0.3, id="common-wildcard"),
+    ],
+)
+def test_postprocessing_preserves_regression_user_initvals(
+    cavanagh_test, t_is_parent, t_prior, expected
+):
+    """A user initval on a regression intercept survives postprocessing."""
+    include = [{"name": "t", "formula": "t ~ 1 + theta", "prior": deepcopy(t_prior)}]
+    if not t_is_parent:
+        include.append({"name": "v", "formula": "v ~ 1 + theta"})
+    model = hssm.HSSM(
+        data=cavanagh_test.iloc[:12],
+        model="ddm",
+        include=include,
+        p_outlier=0.0,
+        process_initvals=True,
+        initval_jitter=0.0,
+    )
+
+    assert (model._parent == "t") is t_is_parent
+    np.testing.assert_allclose(model.initvals["t_Intercept"], expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("prior_settings", "t_prior"),
+    [
+        pytest.param(
+            None,
+            {"theta": {"name": "Normal", "mu": 0.0, "sigma": 0.05}},
+            id="no-intercept-entry",
+        ),
+        pytest.param(
+            "safe",
+            {"common": {"name": "Normal", "mu": 0.3, "sigma": 0.05}},
+            id="common-wildcard",
+        ),
+    ],
+)
+def test_regression_intercept_without_user_initval_gets_default(
+    cavanagh_test, prior_settings, t_prior
+):
+    """An intercept whose prior gives no initval gets the default one."""
+    model = hssm.HSSM(
+        data=cavanagh_test.iloc[:12],
+        model="ddm",
+        include=[{"name": "t", "formula": "t ~ 1 + theta", "prior": deepcopy(t_prior)}],
+        p_outlier=0.0,
+        prior_settings=prior_settings,
+        process_initvals=True,
+        initval_jitter=0.0,
+    )
+
+    np.testing.assert_allclose(
+        model.initvals["t_Intercept"],
+        hssm.defaults.INITVAL_SETTINGS[None]["t_Intercept"],
+        rtol=1e-6,
     )
 
 
@@ -577,3 +708,90 @@ def test_explicit_log_link_keeps_default_start(
     assert model.params[name].link == "log"
     initval = model._initvals[f"{name}_Intercept_centered"]
     assert initval == np.array(expected_initval).astype(initval.dtype)
+
+
+@pytest.mark.parametrize("n_choices", [2, 3, 4])
+@pytest.mark.parametrize(
+    "include",
+    [None, [{"name": "b", "formula": "b ~ 1 + x"}]],
+    ids=["simple", "b-regression"],
+)
+def test_lba_default_start_has_finite_logp(n_choices, include):
+    """The default start satisfies the LBA's b > A, so log p is finite (#1426).
+
+    ``p_outlier=None``: the default lapse mixture keeps log p finite even when
+    the LBA term is -inf.
+    """
+    data = pd.DataFrame(
+        {
+            "rt": np.tile([0.35, 0.5], n_choices),
+            "response": np.repeat(np.arange(n_choices), 2),
+            "x": np.linspace(-1.0, 1.0, 2 * n_choices),
+        }
+    )
+    model = hssm.HSSM(data, model=f"lba{n_choices}", include=include, p_outlier=None)
+    start = pm.initial_point.make_initial_point_fn(
+        model=model.pymc_model, overrides=model.initvals, jitter_rvs=set()
+    )(None)
+
+    assert np.isfinite(model.pymc_model.compile_logp()(start))
+
+
+_SEEDED_HIER_FIT = """
+import hashlib
+import numpy as np
+import pandas as pd
+import hssm
+
+frames = []
+for s in range(3):
+    d = hssm.simulate_data(
+        model="ddm", theta=dict(v=0.5 + 0.1 * s, a=1.5, z=0.5, t=0.3),
+        size=20, random_state=s + 1,
+    )
+    d["subject"] = str(s)
+    frames.append(d)
+data = pd.concat(frames, ignore_index=True)
+data["x"] = np.random.default_rng(1).normal(size=len(data))
+model = hssm.HSSM(
+    data=data, model="ddm",
+    include=[{"name": "v", "formula": "v ~ 1 + x + (1|subject)"}],
+)
+post = model.sample(
+    draws=5, tune=5, chains=1, cores=1, random_seed=1, progressbar=False
+)["posterior"].to_dataset()
+for name in sorted(post.data_vars):
+    arr = np.ascontiguousarray(post[name].values)
+    print(name, hashlib.sha1(arr.tobytes()).hexdigest())
+"""
+
+
+def test_seeded_hierarchical_sample_reproducible_across_processes():
+    """Same random_seed in two fresh processes gives the same posterior.
+
+    The initval jitter used the unseeded global numpy RNG, so group-term
+    offsets started (and the posterior ended) differently in every process.
+    """
+    # PyTensor's numba backend compiles with fast-math, and newly compiled code
+    # rounds differently from code loaded from its on-disk cache. A process
+    # that finds the other's cache entries would then disagree with it, so
+    # turn fast-math off and compare HSSM's own seeding only.
+    flags = ",".join(
+        filter(None, [os.environ.get("PYTENSOR_FLAGS"), "numba__fastmath=False"])
+    )
+    env = {**os.environ, "PYTHONHASHSEED": "0", "PYTENSOR_FLAGS": flags}
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", _SEEDED_HIER_FIT],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(2)
+    ]
+    outs = [p.communicate(timeout=600) for p in procs]
+    for p, (_, err) in zip(procs, outs):
+        assert p.returncode == 0, err
+    assert "v_1|subject_offset" in outs[0][0]
+    assert outs[0][0] == outs[1][0]

@@ -192,8 +192,8 @@ class TestPredictiveUncertaintyUnit:
         ax = _plot_predictive_1D(
             df, ax=ax, uncertainty="band", interval=[(0.25, 0.75), (0.03, 0.97)]
         )
-        assert len(ax.get_lines()) == 2  # mean + observed only
-        assert len(ax.collections) == 2  # one PolyCollection per band
+        assert len(ax.get_lines()) == 2  # mean + observed outline only
+        assert len(ax.collections) == 3  # observed fill + one per band
         plt.close("all")
 
     def test_uncertainty_off_draws_nothing_extra(self):
@@ -202,7 +202,7 @@ class TestPredictiveUncertaintyUnit:
         _, ax = plt.subplots()
         ax = _plot_predictive_1D(df, ax=ax, uncertainty=None)
         assert len(ax.get_lines()) == 2
-        assert len(ax.collections) == 0
+        assert len(ax.collections) == 1  # the observed fill
         plt.close("all")
 
     def test_samples_mode_draws_per_draw_curves(self):
@@ -239,7 +239,7 @@ class TestPredictiveUncertaintyUnit:
             interval=[(0.25, 0.75), (0.03, 0.97)],
         )
         assert len(ax.get_lines()) == 2
-        assert len(ax.collections) == 2
+        assert len(ax.collections) == 3  # observed fill + one per band
         plt.close("all")
 
     def test_kde_samples_mode_line_count(self):
@@ -247,6 +247,54 @@ class TestPredictiveUncertaintyUnit:
         _, ax = plt.subplots()
         ax = _plot_predictive_1D(df, ax=ax, kind="kde", uncertainty="samples")
         assert len(ax.get_lines()) == 2 * 4 + 2
+        plt.close("all")
+
+    def test_observed_color_may_be_an_rgb_tuple(self):
+        df = _synthetic_plotting_df()
+        _, ax = plt.subplots()
+        ax = _plot_predictive_1D(
+            df, ax=ax, uncertainty=None, colors=["black", (0.1, 0.2, 0.3)]
+        )
+        (fill,) = ax.collections
+        assert tuple(fill.get_facecolor()[0][:3]) == pytest.approx((0.1, 0.2, 0.3))
+        plt.close("all")
+
+    @pytest.mark.parametrize(
+        "alpha, fill_alpha", [(None, 0.3), (0.0, 0.0), (0.5, 0.15)]
+    )
+    def test_alpha_kwarg_scales_the_observed_fill(self, alpha, fill_alpha):
+        df = _synthetic_plotting_df()
+        _, ax = plt.subplots()
+        kwargs = {} if alpha is None else {"alpha": alpha}
+        ax = _plot_predictive_1D(df, ax=ax, uncertainty=None, **kwargs)
+        (fill,) = ax.collections
+        assert fill.get_alpha() == pytest.approx(fill_alpha)
+        plt.close("all")
+
+    @pytest.mark.parametrize("color_alpha, fill_alpha", [(0.0, 0.0), (0.5, 0.15)])
+    def test_observed_fill_keeps_the_alpha_of_an_rgba_color(
+        self, color_alpha, fill_alpha
+    ):
+        df = _synthetic_plotting_df()
+        _, ax = plt.subplots()
+        ax = _plot_predictive_1D(
+            df, ax=ax, uncertainty=None, colors=["black", (0.1, 0.2, 0.3, color_alpha)]
+        )
+        (fill,) = ax.collections
+        assert fill.get_alpha() == pytest.approx(fill_alpha)
+        plt.close("all")
+
+    def test_observed_fill_takes_the_shared_artist_kwargs(self):
+        df = _synthetic_plotting_df()
+        _, ax = plt.subplots()
+        transform = ax.get_xaxis_transform()
+        ax = _plot_predictive_1D(
+            df, ax=ax, uncertainty=None, visible=False, transform=transform
+        )
+        (fill,) = ax.collections
+        outline = ax.get_lines()[-1]
+        assert not fill.get_visible()
+        assert fill.get_transform() == outline.get_transform() == transform
         plt.close("all")
 
     def test_alpha_and_zorder_kwargs_do_not_collide(self):
@@ -307,7 +355,7 @@ class TestPredictiveUncertaintyUnit:
         df = _synthetic_plotting_df()
         _, ax = plt.subplots()
         ax = _plot_predictive_1D(df, ax=ax, uncertainty=None, interval=[(0.03, 0.97)])
-        assert len(ax.collections) == 0
+        assert len(ax.collections) == 1  # the observed fill, no band
         plt.close("all")
 
     def test_label_kwarg_does_not_leak(self):
@@ -317,7 +365,7 @@ class TestPredictiveUncertaintyUnit:
         ax = _plot_predictive_1D(
             df, ax=ax, uncertainty="band", interval=[(0.03, 0.97)], label="mine"
         )
-        assert len(ax.collections) == 1
+        assert len(ax.collections) == 2  # observed fill + one band
         plt.close("all")
 
 

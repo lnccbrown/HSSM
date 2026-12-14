@@ -7,8 +7,8 @@ from typing import Any, Literal, cast
 import bambi as bmb
 import numpy as np
 import pandas as pd
-from bambi.utils import is_hsgp_term
-from formulae import design_matrices
+from bambi.terms.utils import is_hsgp_term
+from formulae import design_matrices, model_description
 from formulae.matrices import DesignMatrices
 
 from ..link import Link
@@ -512,18 +512,23 @@ class RegressionParam(Param):
         """
         formula = cast("str", self.formula)
         rhs = formula.split("~")[1]
-        # formulae resolves each bare name against ``data`` (and pandas raises a
-        # bare lookup error whose type has drifted across releases), so turn a
-        # missing column into a ValueError that names the parameter and formula.
+        formula = f"response ~ {rhs}"
         try:
-            dm = design_matrices(
-                f"response ~ {rhs}", data=data, extra_namespace=extra_namespace
-            )
+            dm = design_matrices(formula, data=data, extra_namespace=extra_namespace)
         except LookupError as e:
+            # formulae raises a bare lookup error (pandas' KeyError) for a term
+            # that names no column. Any other lookup error (e.g. from a function
+            # in extra_namespace) propagates unchanged.
+            missing = e.args[0] if e.args else None
+            if not (
+                isinstance(missing, str)
+                and missing in model_description(formula).var_names
+                and missing not in data.columns
+            ):
+                raise
             raise ValueError(
-                f"Could not build the design matrix for parameter {self.name!r} "
-                f"from formula {formula!r}: {e}. Every variable in the formula "
-                "must be a column of `data`."
+                f"The formula `{self.formula}` for parameter `{self.name}` "
+                f"references {e.args[0]!r}, which is not a column in the data."
             ) from e
         return dm
 

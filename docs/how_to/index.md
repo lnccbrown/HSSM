@@ -17,6 +17,7 @@ focuses on a concrete modeling, inference, analysis, or extension task.
 - [Set initial values](../tutorials/initial_values.ipynb).
 - [Use an alternative sampler with Bayeux](../tutorials/tutorial_bayeux.ipynb).
 - [Run variational inference](../tutorials/variational_inference.ipynb).
+- [Fix `ddm_st` and `ddm_normal_st` fits that won't converge](fit_st_models.ipynb).
 
 ## Work with fitted models
 
@@ -29,12 +30,15 @@ focuses on a concrete modeling, inference, analysis, or extension task.
 - [Run a Bayesian t-test on posterior draws](../tutorials/tutorial_bayesian_t_test.ipynb).
 - [Simulate interventions with the do-operator](../tutorials/do_operator.ipynb).
 - [Save and load fitted models](../tutorials/save_load_tutorial.ipynb).
+- [Track fits with MLflow](track_with_mlflow.md).
 
 ## Extend HSSM
 
 Begin with the [custom-likelihood route table](external_trainers.md). For ONNX,
 read the [ONNX likelihood contract](custom_onnx_likelihoods.md) before using
-the sbi, BayesFlow, JAX-callable, or black-box walkthrough linked there.
+the sbi, BayesFlow, JAX-callable, or black-box walkthrough linked there. To fit
+a reinforcement-learning model with the analytical DDM instead of its LAN,
+[use the analytical DDM in an RLSSM](rlssm_analytical_ddm.ipynb).
 
 For a contribution to HSSM itself, follow the
 [local development setup](../local_development.md) and then the

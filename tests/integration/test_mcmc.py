@@ -189,6 +189,32 @@ def test_default_sampler_resolution(
     assert captured["inference_method"] == expected_sampler
 
 
+@pytest.mark.parametrize("model_name", ["circular_diffusion", "lba4"])
+def test_jax_analytical_likelihood_defaults_to_numpyro(monkeypatch, model_name):
+    """An analytical likelihood written in JAX is not sampled in forked workers.
+
+    With PyMC's NUTS as the default, `sample()` never returned for these models
+    on macOS: the worker processes deadlock in JAX after the fork.
+    """
+    config = hssm.modelconfig.get_default_model_config(model_name)
+    assert config["likelihoods"]["analytical"]["backend"] == "jax"
+    theta = dict.fromkeys(config["list_params"], 0.5) | {"a": 1.5, "b": 1.0, "t": 0.2}
+    theta = {name: theta[name] for name in config["list_params"]}
+    data = hssm.simulate_data(model=model_name, theta=theta, size=20, random_state=0)
+    model = hssm.HSSM(data=data, model=model_name, p_outlier=None)
+
+    captured = {}
+
+    def fake_fit(**kwargs):
+        captured["inference_method"] = kwargs["inference_method"]
+        raise _FitCalled
+
+    monkeypatch.setattr(model.model, "fit", fake_fit)
+    with pytest.raises(_FitCalled):
+        model.sample()
+    assert captured["inference_method"] == "numpyro"
+
+
 @pytest.mark.parametrize(
     ("sample_kwargs", "expected_compile_kwargs"),
     [

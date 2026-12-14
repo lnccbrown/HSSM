@@ -7,10 +7,11 @@ This file defines the entry class HSSM.
 """
 
 import datetime
+import inspect
 import logging
 import warnings
 from abc import ABC, abstractmethod
-from copy import deepcopy
+from copy import copy, deepcopy
 from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Union, cast
@@ -27,6 +28,7 @@ import seaborn as sns
 import xarray as xr
 from bambi.parameters import ConditionalParameter
 from bambi.transformations import transformations_namespace
+from formulae import model_description
 from pymc.model.transform.conditioning import do
 from pymc.pytensorf import resolve_backend_compile_kwargs
 from pymc.variational import Approximation
@@ -50,14 +52,13 @@ from hssm.distribution_utils import (
 from hssm.missing_data_mixin import MissingDataMixin
 from hssm.utils import (
     _compute_log_likelihood,
-    _force_jax_nuts_no_jitter,
     _get_alias_dict,
     _print_prior,
     _split_array,
 )
 
-from . import plotting
-from .config import BaseModelConfig
+from . import plotting, tracking
+from .config import BaseModelConfig, ModelConfig
 from .modelconfig import list_models
 from .param import Params
 from .param import UserParam as Param
@@ -73,6 +74,7 @@ from .param.utils import _clamp_default_initval_to_bounds
 
 _logger = logging.getLogger("hssm")
 
+
 # NOTE: Temporary mapping from old sampler names to new ones in bambi 0.16.0
 _new_sampler_mapping: dict[str, Literal["pymc", "numpyro", "blackjax"]] = {
     "mcmc": "pymc",
@@ -81,32 +83,21 @@ _new_sampler_mapping: dict[str, Literal["pymc", "numpyro", "blackjax"]] = {
 }
 
 
-# Bambi names the response's extra dimension after the first argument of the
-# response call -- `c(rt, response)` becomes `rt_dim`. HSSM exposes it under a
-# name that matches the response variable itself.
-_BAMBI_RESPONSE_DIM = "rt_dim"
-_HSSM_RESPONSE_DIM = "rt,response_dim"
-
 # bambi >= 0.20 writes out-of-sample predictions (`Model.predict(data=...)`) to
 # these groups instead of `posterior_predictive`. HSSM folds the response draws
 # back into `posterior_predictive` so in- and out-of-sample results look alike.
 _BAMBI_PREDICTIONS_GROUPS = ("predictions", "predictions_constant_data")
 
 
-def _rename_response_dim(dataset: xr.Dataset) -> xr.Dataset:
-    """Rename bambi's response dim/coord to HSSM's `rt,response_dim`."""
-    if _BAMBI_RESPONSE_DIM in dataset.dims:
-        dataset = dataset.rename_dims({_BAMBI_RESPONSE_DIM: _HSSM_RESPONSE_DIM})
-    if _BAMBI_RESPONSE_DIM in dataset.coords:
-        dataset = dataset.rename_vars({_BAMBI_RESPONSE_DIM: _HSSM_RESPONSE_DIM})
-    return dataset
 
-
-def _rename_response_dim_in_tree(dt: DataTree) -> None:
-    """Apply `_rename_response_dim` to every group of `dt`, in place."""
-    for group in list(dt.children):
-        if _BAMBI_RESPONSE_DIM in dt[group].dims:
-            dt[group] = _rename_response_dim(dt[group].to_dataset())
+def _copy_response_config[T: BaseModelConfig | ModelConfig | dict](config: T) -> T:
+    """Detach response declarations without copying likelihoods or other payloads."""
+    snapshot = copy(config)
+    fields = snapshot if isinstance(snapshot, dict) else vars(snapshot)
+    for name in ("response", "choices", "response_domains"):
+        if name in fields:
+            fields[name] = deepcopy(fields[name])
+    return snapshot
 
 
 def _validate_setting_preset(name: str, value: object, preset: str) -> None:
@@ -115,6 +106,59 @@ def _validate_setting_preset(name: str, value: object, preset: str) -> None:
         raise ValueError(
             f"`{name}` must be either {preset!r} or None, but got {value!r}."
         )
+
+
+def _get_prior_args(prior: Any) -> dict[str, Any]:
+    """Return the original arguments of a Bambi or truncated HSSM prior.
+
+    Anything else, such as a missing regression-term prior, has no arguments and
+    hence no user-supplied initial value.
+    """
+    if not isinstance(prior, bmb.Prior):
+        return {}
+    if getattr(prior, "is_truncated", False):
+        return cast("dict[str, Any]", getattr(prior, "_args"))
+    return prior.args
+
+
+def _get_regression_term_prior(prior: dict[str, Any], term: str) -> Any:
+    """Return the prior Bambi uses for a common term of a regression.
+
+    As in Bambi, a prior named after the term takes precedence over the
+    ``"common"`` wildcard, which covers every common term, the intercept included.
+    Returns ``None`` when neither is given.
+    """
+    return prior.get(term, prior.get("common"))
+
+
+def _first_differing_column(
+    data: pd.DataFrame, reference: pd.DataFrame, columns: list[str]
+) -> tuple[str, int] | None:
+    """Find the first of `columns` whose values differ between two frames.
+
+    The two frames must have the same number of rows. Rows are compared by
+    position, so a different index or other dtypes (e.g. int and float) do not
+    make them differ, and missing values compare equal to each other. Returns
+    the column and the position of its first differing row, or None when the
+    values of all `columns` are the same.
+    """
+    for col in columns:
+        values = data[col].to_numpy()
+        reference_values = reference[col].to_numpy()
+        # Compare the missing-value masks, then the other values: NaN != NaN, and
+        # np.array_equal(..., equal_nan=True) raises TypeError on object columns.
+        missing = np.asarray(pd.isna(values), dtype=bool)
+        reference_missing = np.asarray(pd.isna(reference_values), dtype=bool)
+        differs = missing != reference_missing
+        both = ~missing & ~reference_missing
+        try:
+            differs[both] = values[both] != reference_values[both]
+        except (TypeError, ValueError):
+            # Values that cannot be compared (e.g. dates against numbers) differ.
+            differs[both] = True
+        if differs.any():
+            return col, int(np.argmax(differs))
+    return None
 
 
 class classproperty:
@@ -155,18 +199,20 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         columns "rt" and "response".
     model
         The name of the model to use. Currently supported models are "ddm", "ddm_sdv",
-        "full_ddm", "angle", "angle_extended", "levy", "ornstein", "weibull",
+        "full_ddm", "angle", "levy", "ornstein", "weibull",
         "race_no_bias_angle_4",
         "ddm_seq2_no_bias", "gamma_drift", "gamma_drift_angle". If any other string
         is passed, the model will be considered custom, in which case all
         `model_config`, `loglik`, and `loglik_kind` have to be provided by the user.
     choices : optional
-        When an `int`, the number of choices that the participants can make. If `2`, the
-        choices are [-1, 1] by default. If anything greater than `2`, the choices are
-        [0, 1, ..., n_choices - 1] by default. If a `list` is provided, it should be the
-        list of choices that the participants can make. Defaults to `2`. If any value
-        other than the choices provided is found in the "response" column of the data,
-        an error will be raised.
+        The choices that participants can make. An integer (Python `int` or numpy
+        integer) gives the number of choices: `2` means [-1, 1] and any `n > 2`
+        means [0, 1, ..., n - 1]. A `list` or `tuple` gives the choice values
+        directly. Ignored for supported models unless `model_config` is also passed,
+        and choices set in `model_config` take precedence. Defaults to `None`, which
+        uses the model's default choices (from ssm-simulators for custom models it
+        knows). If any value other than the choices provided is found in the
+        "response" column of the data, an error will be raised.
     include : optional
         A list of dictionaries specifying parameter specifications to include in the
         model. If left unspecified, defaults will be used for all parameter
@@ -183,7 +229,11 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         be included in estimation.
     lapse : optional
         The lapse distribution. This argument is required only if `p_outlier` is not
-        `None`. Defaults to Uniform(0.0, 10.0).
+        `None`. Defaults to Uniform(0.0, 20.0). The lapse process is mixed into the
+        likelihood with weight `p_outlier`, marginalised per row type: observed
+        rows use the lapse density at the observed `rt`; missing-RT rows (choice
+        observed, no deadline) use `1 / n_choices`; omission rows (deadline) use
+        the lapse survival probability at the deadline.
     global_formula : optional
         A string that specifies a regressions formula which will be used for all model
         parameters. If you specify parameter-wise regressions in addition, these will
@@ -211,7 +261,12 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         following:
 
         - `"safe"`: fills eligible missing common and group-specific regression-term
-        priors with HSSM's weakly informative defaults.
+        priors with HSSM's weakly informative defaults. An identity-link intercept
+        of a parameter with finite bounds gets a Normal centered in the bounds,
+        with an SD of a quarter of their width (`ddm`, `ddm_sdv` and `full_ddm`
+        without a LAN likelihood use HDDM-based priors instead). If the bounds are
+        much wider than the parameter's plausible values, that prior is nearly
+        flat: give the parameter an explicit `prior`.
         - `None`: leaves missing regression-term priors to Bambi. This is not
         recommended for hierarchical models.
 
@@ -238,6 +293,23 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         how to specify the likelihood function this parameter. If nothing is provided,
         a default likelihood function will be used. This parameter is required only if
         either `missing_data` or `deadline` is not `False`. Defaults to `None`.
+
+        The network follows the same single-trial input convention as the main
+        likelihood, with the model parameters (in `list_params` order, without
+        `p_outlier`) followed by any `extra_fields` and then one data column
+        **last**:
+
+        - without a deadline (choice-probability network, CPN):
+          `[θ..., choice] -> log P(choice | θ)`; HSSM passes each missing-RT
+          row's `response`, coded exactly as in `choices` (no remapping), so
+          such rows must carry a valid response;
+        - with a deadline (omission-probability network, OPN):
+          `[θ..., deadline] -> log P(rt > deadline | θ)`.
+
+        Either way the input width is `n_params + 1`; an ONNX network of a
+        different width is rejected at construction. A user-supplied callable
+        that takes only the parameters is still supported at the
+        `hssm.distribution_utils` level via `params_only=True`.
     process_initvals : optional
         If `True`, the model will process the initial values. Defaults to `True`.
         Processing also clamps a default initial value that falls outside its
@@ -351,21 +423,21 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         self.initval_jitter = initval_jitter
 
         # region ===== Store the pre-built config =====
-        self.model_config: BaseModelConfig = model_config
+        self.model_config = _copy_response_config(model_config)
+        configured_response = self.model_config.response
+        assert configured_response is not None
+        self._obs_dim = len(configured_response)
         # endregion
 
         # region ===== Set up shortcuts so old code will work ======
-        self.response: list[str] = (  # type: ignore[assignment]
-            list(self.model_config.response)
-            if self.model_config.response is not None
-            else []
-        )
+        self.response: list[str] = list(configured_response)  # type: ignore[assignment]
         self.list_params = (
             list(self.model_config.list_params)
             if self.model_config.list_params is not None
             else None
         )
         self.choices = self.model_config.choices  # type: ignore[assignment]
+        self.response_domains = self.model_config.response_domains or {}
         self.model_name = self.model_config.model_name
         self.loglik = self.model_config.loglik
         self.loglik_kind = self.model_config.loglik_kind
@@ -375,13 +447,6 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         # TODO: add to HSSMBase
         self.is_choice_only: bool = self.model_config.is_choice_only
 
-        if self.choices is None:
-            raise ValueError(
-                "`choices` must be provided either in `model_config` or as an argument."
-            )
-
-        self._validate_choices()
-
         # region Avoid mypy error later (None.append). Should list_params be Optional?
         if self.list_params is None:
             raise ValueError(
@@ -389,7 +454,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             )
         # endregion
 
-        self.n_choices = len(self.choices)  # type: ignore[arg-type]
+        self.n_choices = len(self.choices) if self.choices is not None else None
 
         self._pre_check_data_sanity()
 
@@ -413,6 +478,15 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             p_outlier=p_outlier,
             noncentered=model_noncentered,
         )
+        # `Params` took the parameters out of `kwargs`; the rest go to bmb.Model.
+        # Name a misspelled or renamed parameter here, before bambi rejects it as
+        # one of its own arguments.
+        unknown = sorted(kwargs.keys() - inspect.signature(bmb.Model).parameters.keys())
+        if unknown:
+            raise TypeError(
+                f"{unknown} are not parameters of model '{self.model_name}', whose "
+                f"parameters are {self.list_params}, nor arguments of `bambi.Model`."
+            )
 
         # Explicit group priors are authoritative, so reject any specification
         # that bambi cannot build or would silently alter under the effective
@@ -444,13 +518,26 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
 
         self._post_check_data_sanity()
 
+        # Which network this model runs on. The loader records downloads to a
+        # module-global, so clear it first and read it straight after: what is
+        # left belongs to this model's likelihood and nothing else. Reading it
+        # lazily at log time would attribute a later model's network to this
+        # one, and reading it without clearing would hand an analytical model
+        # whichever network the previous model loaded.
+        tracking.reset_network_record()
         self.model_distribution = self._make_model_distribution()
+        networks = tracking.recorded_networks()
+        self._tracking_network = networks.get(tracking.LIKELIHOOD_ROLE, {})
+        self._tracking_missing_data_network = networks.get(
+            tracking.MISSING_DATA_ROLE, {}
+        )
 
         self.family = make_family(
             self.model_distribution,
             self.list_params,
             self.link,
             self._parent,
+            obs_dim=self._obs_dim,
         )
 
         # Targeted statistical-identifiability warnings for common/group or
@@ -613,17 +700,51 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         exclude_keys = {"self", "kwargs", "__class__"}
         result = {k: v for k, v in local_vars.items() if k not in exclude_keys}
         result.update(extra_kwargs)
+        model_config = result.get("model_config")
+        if isinstance(model_config, (BaseModelConfig, ModelConfig, dict)):
+            result["model_config"] = _copy_response_config(model_config)
         return result
 
     def find_MAP(self, **kwargs):
         """Perform Maximum A Posteriori estimation.
+
+        The optimizer starts from the model's initial values (`model.initvals`,
+        the point sampling starts from) unless a starting point is passed.
+
+        Parameters
+        ----------
+        **kwargs
+            Passed to `pymc.find_MAP`. To choose the starting point yourself, pass
+            `initvals` (`start` on PyMC before 6.4).
 
         Returns
         -------
         dict
             A dictionary containing the MAP estimates of the model parameters.
         """
+        if "initvals" not in kwargs and "start" not in kwargs:
+            # PyMC's own default start ignores HSSM's initial values. The gradient
+            # can be non-finite there, and the optimizer then returns the start.
+            # PyMC 6.4 renamed `start` to `initvals`.
+            # ponytail: pass `initvals` directly once the PyMC floor is 6.4.
+            accepts_initvals = "initvals" in inspect.signature(pm.find_MAP).parameters
+            kwargs["initvals" if accepts_initvals else "start"] = self.initvals
+        start = kwargs.get("initvals", kwargs.get("start"))
+
         self._map_dict = pm.find_MAP(model=self.pymc_model, **kwargs)
+
+        if isinstance(self._map_dict, dict) and isinstance(start, dict):
+            shared = [name for name in start if name in self._map_dict]
+            if shared and all(
+                np.allclose(self._map_dict[name], start[name]) for name in shared
+            ):
+                warnings.warn(
+                    "find_MAP returned its starting point: the optimizer did not "
+                    "move, so this is probably not a maximum. Try another starting "
+                    "point (`initvals`) or another `method`.",
+                    UserWarning,
+                    stacklevel=2,
+                )
         return self._map_dict
 
     def sample(
@@ -643,15 +764,17 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             The sampler to use. Can be one of "pymc", "numpyro",
             "blackjax", "nutpie", or "laplace". If using `blackbox` likelihoods,
             this cannot be "numpyro", "blackjax", or "nutpie". By default it is None,
-            and sampler will automatically be chosen: when the model uses the
-            `approx_differentiable` likelihood, and `jax` backend, "numpyro" will
-            be used. Otherwise, "pymc" (the default PyMC NUTS sampler) will be used.
+            and sampler will automatically be chosen: when the model's likelihood
+            runs in JAX (the `jax` backend: the networks of `approx_differentiable`
+            likelihoods, and the analytical likelihoods of `circular_diffusion`,
+            `lba4` and `racing_diffusion_3`), "numpyro" will be used. Otherwise,
+            "pymc" (the default PyMC NUTS sampler) will be used.
 
             Note that the old sampler names such as "mcmc", "nuts_numpyro",
             "nuts_blackjax" will be deprecated and removed in future releases. A warning
             will be raised if any of these old names are used.
-            For the JAX samplers ("numpyro"/"blackjax"), HSSM disables the
-            sampler's built-in initial-value jitter and uses its own controlled
+            By default, for the JAX samplers ("numpyro"/"blackjax"), HSSM disables
+            the sampler's built-in initial-value jitter and uses its own controlled
             `initval_jitter` instead.
         init: optional
             Initialization method to use for the sampler. If any of the NUTS samplers
@@ -668,7 +791,10 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         kwargs
             Other arguments passed to bmb.Model.fit(). Please see [here]
             (https://bambinos.github.io/bambi/api_reference.html#bambi.models.Model.fit)
-            for full documentation.
+            for full documentation. For the JAX samplers ("numpyro"/"blackjax"),
+            `nuts={"jitter": ...}` / `nuts={"chain_method": ...}` are forwarded to
+            pymc's `sample_jax_nuts`; HSSM sets `jitter=False` unless the user
+            passes it.
 
         Returns
         -------
@@ -719,14 +845,13 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             kwargs["initvals"] = self._initvals
             _logger.info("Using default initvals. \n")
 
+        # A JAX likelihood stays in JAX under the JAX samplers. Under PyMC's own
+        # NUTS it runs in forked worker processes, where JAX can deadlock: on
+        # macOS a default `sample()` never returned for `circular_diffusion`,
+        # `lba4` and `racing_diffusion_3`, whose analytical likelihoods are JAX.
+        uses_jax = self.loglik_kind != "blackbox" and self.model_config.backend == "jax"
         if sampler is None:
-            if (
-                self.loglik_kind == "approx_differentiable"
-                and self.model_config.backend == "jax"
-            ):
-                sampler = "numpyro"
-            else:
-                sampler = "pymc"
+            sampler = "numpyro" if uses_jax else "pymc"
 
         if self.loglik_kind == "blackbox":
             if sampler in ["blackjax", "numpyro", "nutpie"]:
@@ -753,12 +878,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                     )
                 }
 
-        if (
-            self.loglik_kind == "approx_differentiable"
-            and self.model_config.backend == "jax"
-            and sampler == "pymc"
-            and kwargs.get("cores", None) != 1
-        ):
+        if uses_jax and sampler == "pymc" and kwargs.get("cores", None) != 1:
             _logger.warning(
                 "Parallel sampling might not work with `jax` backend and the PyMC NUTS "
                 + "sampler on some platforms. Please consider using `numpyro`, "
@@ -801,18 +921,27 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         # which silently downgraded user choice — surfaced via the sbi NLE
         # tutorial where sampler="numpyro" still went through PyMC's multiprocess
         # path and tripped cloudpickle on the ONNX ModelProto.
-        # PyMC 6's JAX-NUTS samplers ("numpyro"/"blackjax") always jitter initial
-        # values and expose no supported switch; HSSM already applies its own
-        # controlled `initval_jitter`, so disable the sampler's jitter for them
-        # (issue #999; see also the upstream pymc gap this works around).
-        with _force_jax_nuts_no_jitter(active=sampler in ("numpyro", "blackjax")):
-            self._inference_obj = self.model.fit(
-                inference_method=sampler,
-                init=init,
-                include_response_params=include_response_params,
-                omit_offsets=omit_offsets,
-                **kwargs,
-            )
+        # HSSM applies its own controlled `initval_jitter`, so the JAX samplers'
+        # ("numpyro"/"blackjax") uniform(-1, 1) initial-value jitter is disabled
+        # by default (issue #999). Since PyMC 6.3.0, nuts={"jitter": ...} is
+        # lifted out of the kernel kwargs and passed to sample_jax_nuts
+        # (pymc#8380), so no monkeypatch is needed. Merge our default *under*
+        # the user's nuts dict so a user-supplied value wins.
+        if sampler in ("numpyro", "blackjax"):
+            nuts = {"jitter": False, **(kwargs.get("nuts") or {})}
+            kwargs["nuts"] = nuts
+
+        tracker = tracking.active()
+        if tracker is not None:
+            tracker.sample_started()
+
+        self._inference_obj = self.model.fit(
+            inference_method=sampler,
+            init=init,
+            include_response_params=include_response_params,
+            omit_offsets=omit_offsets,
+            **kwargs,
+        )
 
         # Separate out log likelihood computation
         if compute_likelihood:
@@ -820,7 +949,11 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
 
         # Subset data vars in posterior
         self._clean_posterior_group(dt=self._inference_obj)
-        _rename_response_dim_in_tree(self._inference_obj)
+        self._clean_predictive_datatree(dt=self._inference_obj)
+
+        # Opt-in MLflow tracking (hssm.track): params, metrics, artifacts.
+        if tracker is not None:
+            tracker.log_sample(self, sampler, kwargs)
         return self.traces
 
     def vi(
@@ -886,6 +1019,10 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             else:
                 backend = "numba"
 
+        tracker = tracking.active()
+        if tracker is not None:
+            tracker.vi_started()
+
         # Run variational inference directly from pymc model
         # pyrefly: ignore[bad-context-manager]
         with self.pymc_model:
@@ -920,10 +1057,21 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             if self._vi_approx is not None:
                 _vi_compat.coerce_approx_params_to_numpy(self._vi_approx)
                 self._inference_obj_vi = self._vi_approx.sample(draws)
-                _rename_response_dim_in_tree(self._inference_obj_vi)
+                self._clean_predictive_datatree(dt=self._inference_obj_vi)
 
         # Post-processing
         self._clean_posterior_group(dt=cast("DataTree | None", self._inference_obj_vi))
+
+        if tracker is not None:
+            tracker.log_vi(
+                self,
+                {
+                    "method": method,
+                    "niter": niter,
+                    "draws": draws,
+                    "backend": backend,
+                },
+            )
 
         # Return the DataTree object if return_idata is True
         if return_idata:
@@ -1158,6 +1306,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         kind: Literal["response", "response_params"] = "response",
         draws: int | float | list[int] | np.ndarray | None = None,
         safe_mode: bool = True,
+        random_seed: int | np.random.Generator | None = None,
     ) -> DataTree | None:
         """Perform posterior predictive sampling from the HSSM model.
 
@@ -1211,12 +1360,20 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         safe_mode: bool
             If True, the function will split the draws into chunks of 10 to avoid memory
             issues. Defaults to True.
+        random_seed: optional
+            Seed for the simulated responses, an `int` or a `numpy.random.Generator`.
+            The same seed and posterior draws give the same posterior predictive draws.
+            Defaults to None, which is not reproducible.
 
         Raises
         ------
         ValueError
             If the model has not been sampled yet and datatree is not provided, or
             if the posterior lacks a free random variable of the model.
+        ValueError
+            If `data` other than the model's own data is given with
+            `kind="response"` and a parameter is fixed to a vector, which has
+            values only for the rows of the model's data.
 
         Returns
         -------
@@ -1224,6 +1381,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             A DataTree object with the posterior predictive samples added,
             or None if inplace is True.
         """
+        self._check_fixed_vectors_for_new_data(data, kind)
+
         if dt is None:
             if self._inference_obj is None:
                 raise ValueError(
@@ -1290,16 +1449,36 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 # memory issues (TODO: Figure out the source of memory issues)
                 split_draws = _split_array(dt_copy["posterior"].draw.values, divisor=10)
 
+                # One independent seed per chunk, so chunks don't repeat each other
+                chunk_seeds = (
+                    [None] * len(split_draws)
+                    if random_seed is None
+                    else np.random.default_rng(random_seed).spawn(len(split_draws))
+                )
+
                 posterior_predictive_list = []
-                for samples_tmp in split_draws:
-                    dt_copy["posterior"] = dt["posterior"].sel(draw=samples_tmp)
+                for samples_tmp, chunk_seed in zip(split_draws, chunk_seeds):
+                    tmp_posterior = dt["posterior"].sel(draw=samples_tmp)
+                    dt_copy["posterior"] = tmp_posterior
                     self.model.predict(
-                        dt_copy, kind, data, True, include_group_specific
+                        dt_copy,
+                        kind,
+                        data,
+                        True,
+                        include_group_specific,
+                        random_seed=chunk_seed,
                     )
                     posterior_predictive_list.append(self._pop_response_draws(dt_copy))
                 posterior_predictive = xr.concat(posterior_predictive_list, dim="draw")
             else:
-                self.model.predict(dt_copy, kind, data, True, include_group_specific)
+                self.model.predict(
+                    dt_copy,
+                    kind,
+                    data,
+                    True,
+                    include_group_specific,
+                    random_seed=random_seed,
+                )
                 posterior_predictive = self._pop_response_draws(dt_copy)
 
             if inplace:
@@ -1311,7 +1490,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             for group in ("posterior_predictive", *_BAMBI_PREDICTIONS_GROUPS):
                 if group in target:
                     del target[group]
-            target["posterior_predictive"] = _rename_response_dim(posterior_predictive)
+            target["posterior_predictive"] = posterior_predictive
+            self._clean_predictive_datatree(dt=target)
             return None if inplace else target
         elif kind == "response_params":
             # If kind == 'response_params', we don't need to run the RV directly,
@@ -1327,9 +1507,19 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             raise ValueError("`kind` must be either 'response' or 'response_params'.")
 
     def plot_predictive(
-        self, **kwargs
-    ) -> mpl.axes.Axes | sns.FacetGrid | list[sns.FacetGrid]:
+        self, *, outcome: Literal["rt", "response"] | None = None, **kwargs
+    ) -> (
+        mpl.axes.Axes
+        | tuple[mpl.axes.Axes, mpl.axes.Axes]
+        | sns.FacetGrid
+        | list[sns.FacetGrid]
+    ):
         """Produce a posterior predictive plot.
+
+        With an RT and a circular response, the default returns two axes:
+        pooled RTs and reported directions, in that order. Select
+        `outcome="rt"` or `outcome="response"` to plot just one.
+        Categorical models retain their existing default.
 
         Equivalent to calling `hssm.plotting.plot_predictive()` with the
         model. Please see that function for
@@ -1337,9 +1527,11 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
 
         Returns
         -------
-        mpl.axes.Axes | sns.FacetGrid | list[sns.FacetGrid]
-            The matplotlib axis or seaborn FacetGrid object containing the plot.
+        Axes | tuple[Axes, Axes] | FacetGrid | list[FacetGrid]
+            The axes or facets containing the predictive check.
         """
+        if outcome is not None:
+            kwargs["outcome"] = outcome
         return plotting.plot_predictive(self, **kwargs)
 
     def plot_quantile_probability(
@@ -1375,24 +1567,246 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         return plotting.plot_model_cartoon(self, **kwargs)
 
     def predict(self, **kwargs) -> DataTree:
-        """Generate samples from the predictive distribution."""
+        """Generate samples from the predictive distribution.
+
+        Raises
+        ------
+        ValueError
+            If `data` with rows other than the model's own is given with
+            `kind="response"` and a parameter is fixed to a vector (see
+            `sample_posterior_predictive`).
+        """
+        self._check_fixed_vectors_for_new_data(
+            kwargs.get("data"), kwargs.get("kind", "response_params")
+        )
         return self.model.predict(**kwargs)
 
+    def _fixed_vector_params(self) -> dict[str, np.ndarray] | None:
+        """Return the parameters fixed to a vector, by name, in row order.
+
+        `make_distribution` puts these vectors in place of the scalar 0.0 that
+        Bambi holds for such a parameter, in the likelihood and in the simulator.
+        """
+        fixed = {
+            name: param.prior
+            for name, param in self.params.items()
+            if isinstance(param.prior, np.ndarray)
+        }
+        return fixed or None
+
+    def _reject_fixed_vectors(self, context: str | None = None) -> None:
+        """Raise for parameters fixed to a vector where the model does not use it.
+
+        HSSM builds its distribution without the fixed vectors when `loglik` is a
+        `pm.Distribution` class, so such a parameter would be fitted and simulated
+        with Bambi's scalar 0.0 placeholder on every row, without a warning
+        (#1453). `context` says when the class does not support them, e.g. "when
+        `loglik` is a `pm.Distribution` class".
+        """
+        fixed_vector_names = [
+            name
+            for name, param in self.params.items()
+            if isinstance(param.prior, np.ndarray)
+        ]
+        if fixed_vector_names:
+            when = f" {context}" if context else ""
+            raise NotImplementedError(
+                f"{type(self).__name__} does not support parameters fixed to a "
+                f"vector{when} ({fixed_vector_names}): the likelihood and the "
+                "simulator would use 0.0 in their place. Fix them to a scalar, or "
+                "give them a prior or a regression."
+            )
+
+    def _model_columns(self) -> list[str]:
+        """Return the columns of `self.data` that the model reads.
+
+        These are the response columns (with the deadline column, if any), the
+        variables of every regression formula and the extra fields. Other columns,
+        such as a timestamp or a note, do not reach the model.
+        """
+        used = set(self.response or [])
+        used.update(self.extra_fields or [])
+        formula = getattr(self, "formula", None)
+        if formula is not None:
+            for formula_str in formula.get_all_formulas():
+                used.update(model_description(formula_str).var_names)
+        return [col for col in self.data.columns if col in used]
+
+    def _check_fixed_vectors_for_new_data(
+        self, data: pd.DataFrame | None, kind: str
+    ) -> None:
+        """Refuse to simulate fixed-vector parameters on rows they have no value for.
+
+        A fixed vector holds one value per row of the model's data, and the RV
+        simulates row *i* of `self.data` with value *i* (#1453; with
+        `missing_data` or `deadline`, this also needs the vector reordered with
+        the rows, #1451). So
+        `data` is accepted only when its rows are the model's rows, in the same
+        order: the columns it shares with `self.data` among those the model reads
+        (response, formula variables, extra fields) must hold the same values,
+        and it must share at least one of them. The index, the dtypes and the
+        other columns do not matter. The plotting functions pass
+        `data=self.data`, which is accepted.
+        """
+        # Bambi 0.19 and 0.20 still accept "pps", a deprecated alias of "response".
+        if data is None or kind not in ("response", "pps"):
+            return
+        fixed_vector_names = [
+            name
+            for name, param in self.params.items()
+            if isinstance(param.prior, np.ndarray)
+        ]
+        if not fixed_vector_names:
+            return
+        requirement = (
+            f"Parameter(s) {fixed_vector_names} are fixed to a vector with one value "
+            "per row of the model's data, so `data` must hold those rows in the "
+            "order of `model.data`."
+        )
+        remedy = "Omit `data`, or build a model on the new data with its own vector."
+        model_columns = self._model_columns()
+        shared = [col for col in model_columns if col in data.columns]
+        if not shared:
+            # Without a column the model reads, nothing says which rows `data`
+            # holds (e.g. a constant session column), so they cannot be checked.
+            raise ValueError(
+                f"{requirement} `data` has none of the columns the model reads "
+                f"({model_columns}), so its rows cannot be matched to the rows of "
+                f"`model.data`. {remedy}"
+            )
+        if len(data) != len(self.data):
+            raise ValueError(
+                f"{requirement} `data` has {len(data)} rows and `model.data` has "
+                f"{len(self.data)}. {remedy}"
+            )
+        difference = _first_differing_column(data, self.data, shared)
+        if difference is None:
+            return
+        column, position = difference
+        reordered_hint = (
+            " With `missing_data` or `deadline`, the model moved the missing-RT "
+            "rows to the top: pass `model.data`."
+            if self.missing_data or self.deadline
+            else ""
+        )
+        raise ValueError(
+            f"{requirement} Column '{column}' differs from `model.data`, first at "
+            f"row {position} (by position). A row whose value in a column the "
+            "model reads has changed counts as another row, even if it is one of "
+            f"the model's rows.{reordered_hint} {remedy}"
+        )
+
     def sample_do(
-        self, params: dict[str, Any], draws: int = 100, return_model=False, **kwargs
+        self,
+        params: dict[str, Any],
+        draws: int = 100,
+        return_model=False,
+        strict: bool = False,
+        **kwargs,
     ) -> DataTree | tuple[DataTree, pm.Model]:
-        """Generate samples from the predictive distribution using the `do-operator`."""
+        """Simulate data with some or all parameters fixed, using the `do-operator`.
+
+        Fixes the model's free variables named in `params` with `pymc.do`, then
+        draws from the prior predictive of the resulting model.
+
+        Parameters
+        ----------
+        params
+            Values for the PyMC model's free variables, by name, as listed by
+            `{rv.name for rv in model.pymc_model.free_RVs}`: for example
+            `v_Intercept`, `v_x`, `v_1|participant_id_sigma`, and
+            `v_1|participant_id` (with `noncentered=False`) or
+            `v_1|participant_id_offset` (with `noncentered=True`). A term with
+            several columns takes one value per column, e.g. `"v_stim": [0.4, -0.1]`
+            for the non-reference levels of `stim`, and a group-specific term one
+            value per group. Intercepts are on the original scale of the
+            predictors, as the posterior reports them, even though the model
+            centers its predictors (bambi's `center_predictors=True`, the default).
+            Free variables not in `params` are drawn from their priors.
+        draws : optional
+            The number of draws. Defaults to 100.
+        return_model : optional
+            Whether to also return the intervened PyMC model. Defaults to False.
+        strict : optional
+            If True, raise an error when a free variable of the model is not in
+            `params`, instead of drawing it from its prior. Defaults to False.
+        kwargs
+            Passed to `pymc.sample_prior_predictive` (e.g. `random_seed`).
+
+        Returns
+        -------
+        DataTree | tuple[DataTree, pm.Model]
+            The simulated draws (the `prior` group holds the trial-wise parameters,
+            the `prior_predictive` group the responses), and the intervened model if
+            `return_model` is True.
+        """
+        params = self._center_do_intercepts(params)
+        if strict:
+            unfixed = sorted(
+                {rv.name for rv in self.pymc_model.free_RVs}.difference(params)
+            )
+            if unfixed:
+                raise ValueError(
+                    "`strict=True`, but these free variables are not in `params` "
+                    f"and would be drawn from their priors: {unfixed}"
+                )
         do_model = do(
             self.pymc_model, cast("Mapping[str | TensorVariable, Any]", params)
         )
         do_dt = pm.sample_prior_predictive(model=do_model, draws=draws, **kwargs)
 
-        # rename otherwise inconsistent dims and coords
-        do_dt["prior_predictive"] = _rename_response_dim(do_dt["prior_predictive"].ds)
+        do_dt = self._clean_predictive_datatree(dt=do_dt)
 
         if return_model:
             return do_dt, do_model
         return do_dt
+
+    def _center_do_intercepts(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Translate original-scale intercepts in `params` to the centered design.
+
+        With bambi's `center_predictors=True`, the free variable of an intercept
+        with common predictors is `<label>_centered`, and `<label>` is a
+        deterministic that adds the centering back. Fixing `<label>` would leave the
+        likelihood untouched, so this fixes `<label>_centered` to
+        `value + mean(X) @ slopes` instead, the inverse of bambi's uncentering.
+        """
+        params = dict(params)
+        for parameter in self.model.parameters.values():
+            if not isinstance(parameter, ConditionalParameter):
+                continue
+            intercept_term = parameter.intercept_term
+            intercept = getattr(intercept_term, "label", None)
+            centered = f"{intercept}_centered"
+            if intercept not in params or centered not in self.pymc_model.named_vars:
+                continue
+            common_terms = list(parameter.common_terms.values())
+            slopes = [term.label for term in common_terms]
+            unfixed = [s for s in slopes if s not in params]
+            value = np.asarray(params.pop(intercept), dtype=float)
+            if unfixed:
+                _logger.warning(
+                    "%s is fixed but %s are not, so %s is applied to the centered "
+                    "predictors and the simulated intercept depends on the drawn "
+                    "slopes. Fix all slopes, or build the model with "
+                    "`center_predictors=False`.",
+                    intercept,
+                    unfixed,
+                    intercept,
+                )
+            else:
+                coefs = np.concatenate(
+                    [np.atleast_1d(np.asarray(params[s], dtype=float)) for s in slopes]
+                )
+                x = np.concatenate(
+                    [
+                        np.asarray(term.data, dtype=float).reshape(len(term.data), -1)
+                        for term in common_terms
+                    ],
+                    axis=1,
+                )
+                value = value + x.mean(0) @ coefs
+            params[centered] = value.astype(self.pymc_model[centered].dtype)
+        return params
 
     def sample_prior_predictive(
         self,
@@ -1459,10 +1873,10 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                     continue
                 self._inference_obj[group_name] = prior_predictive[group_name]
 
-        # rename otherwise inconsistent dims and coords
-        self._inference_obj["prior_predictive"] = _rename_response_dim(
-            self._inference_obj["prior_predictive"].ds
-        )
+        dt = self._clean_predictive_datatree(dt=self._inference_obj)
+
+        # Update self._inference_obj to match the cleaned datatree
+        self._inference_obj = dt
         return deepcopy(self._inference_obj)
 
     @property
@@ -1557,7 +1971,9 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         return graph
 
     def compile_logp(self, keep_transformed: bool = False, **kwargs):
-        """Compile the log probability function for the model.
+        """Compile the model's log probability: log-prior plus log-likelihood.
+
+        Any potentials passed to Bambi (``potentials=``) are included as well.
 
         Parameters
         ----------
@@ -1585,9 +2001,21 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 sum=kwargs.get("sum", True),
             )
         else:
-            new_model = pm.model.transform.conditioning.remove_value_transforms(
-                self.pymc_model
-            )
+            # `remove_value_transforms` goes through `fgraph_from_model`, which
+            # raises `NotImplementedError: Cannot convert models with non-default
+            # initial_values`. Explicit `initval=`s are irrelevant to the logp
+            # (RSSSM sets several), so clear them for the conversion and put them
+            # back afterwards.
+            initial_values = dict(self.pymc_model.rvs_to_initial_values)
+            try:
+                self.pymc_model.rvs_to_initial_values.update(
+                    dict.fromkeys(initial_values, None)
+                )
+                new_model = pm.model.transform.conditioning.remove_value_transforms(
+                    self.pymc_model
+                )
+            finally:
+                self.pymc_model.rvs_to_initial_values.update(initial_values)
             return new_model.compile_logp(
                 vars=kwargs.get("vars", None),
                 jacobian=kwargs.get("jacobian", True),
@@ -1636,7 +2064,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         )
 
     def initial_point(self, transformed: bool = False) -> dict[str, np.ndarray]:
-        """Compute the initial point of the model.
+        """Compute a fresh PyMC initial point for the model.
 
         This is a slightly altered version of pm.initial_point.initial_point().
 
@@ -1649,6 +2077,12 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         -------
         dict
             A dictionary containing the initial point of the model parameters.
+
+        Notes
+        -----
+        HSSM clears PyMC's initial-value registry after model construction, so this
+        freshly computed point can differ from the default initial values HSSM passes
+        to sampling. Use ``model.initvals`` to inspect those values.
         """
         fn = pm.initial_point.make_initial_point_fn(
             model=self.pymc_model, return_transformed=transformed
@@ -1750,6 +2184,11 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         # Save vi_traces to netcdf file
         if isinstance(self._inference_obj_vi, DataTree):
             self._inference_obj_vi.to_netcdf(model_path.joinpath("vi_traces.nc"))
+
+        # Opt-in MLflow tracking: attach model.pkl when log_artifacts="all".
+        # A traces-only save writes no pickle, so any in the directory is older.
+        if not save_traces_only and (tracker := tracking.active()) is not None:
+            tracker.log_saved_model(model_path)
 
     @classmethod
     def load_model(cls, path: Union[str, Path]) -> Union["HSSMBase", DataTree]:
@@ -2072,14 +2511,41 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                     + "parameter is not None"
                 )
         if self.has_lapse:
-            if lapse is None:
-                if self.is_choice_only:
-                    self.lapse = 1 / self.n_choices
-                else:
-                    self.lapse = bmb.Prior("Uniform", lower=0.0, upper=20.0)
+            domain = (
+                next(iter(self.response_domains.values()))
+                if len(self.response_domains) == 1
+                else None
+            )
+            supports_lapse = domain is not None and domain["kind"] == "categorical"
+            if not supports_lapse:
+                raise ValueError(
+                    "`p_outlier` is supported only for one categorical response "
+                    "column. Set `p_outlier=None` or `p_outlier=0` for this model."
+                )
+            if self.is_choice_only:
+                # Choice-only lapses are simulated as uniform random choices, so
+                # the likelihood must use the same uniform probability.
+                assert self.n_choices is not None
+                uniform = 1 / self.n_choices
+                if lapse is not None and not (
+                    isinstance(lapse, int | float | np.floating)
+                    and np.isclose(lapse, uniform)
+                ):
+                    raise ValueError(
+                        "Choice-only models only support a uniform lapse over "
+                        f"choices (1 / n_choices = {uniform:g}), but got {lapse!r}. "
+                        "Omit `lapse` to use it."
+                    )
+                self.lapse = uniform
+            elif lapse is None:
+                self.lapse = bmb.Prior("Uniform", lower=0.0, upper=20.0)
             else:
                 self.lapse = lapse
-            self.list_params.append("p_outlier")
+            # Append idempotently: a config whose `list_params` already ends in
+            # `p_outlier` must not get a duplicate (the append is otherwise
+            # non-idempotent).
+            if self.list_params[-1] != "p_outlier":
+                self.list_params.append("p_outlier")
             return
 
         if lapse is not None:
@@ -2111,6 +2577,42 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 var_names = [var for var in var_names if var != f"~{self._parent}"]
 
         return var_names
+
+    def _clean_predictive_datatree(self, dt: DataTree | None) -> DataTree:
+        """Normalize bambi's response names and dimensions in every group of `dt`.
+
+        Parameters
+        ----------
+        dt
+            The DataTree object to be modified.
+
+        Returns
+        -------
+        DataTree
+            The modified DataTree object.
+        """
+        if dt is None:
+            raise ValueError("Please provide a DataTree (traces) object.")
+
+        response_mean = f"{self.response_str}_mean"
+        # bambi names a vector response's dim after its response term, which for
+        # `c(rt, response)` is `rt_response_dim`; HSSM exposes `rt,response_dim`.
+        raw_response_dim = f"{self.model.response_term.name}_dim"
+        response_dim = f"{self.response_str}_dim"
+        for group in dt.groups:
+            if group == "/":
+                continue
+            dataset = dt[group].ds
+            rename = {}
+            if response_mean in dataset.data_vars and self._parent not in dataset:
+                rename[response_mean] = self._parent
+            if raw_response_dim != response_dim and (
+                raw_response_dim in dataset.dims or raw_response_dim in dataset.coords
+            ):
+                rename[raw_response_dim] = response_dim
+            if rename:
+                dt[group] = dataset.rename(rename)
+        return dt
 
     def _postprocess_initvals_deterministic(
         self, initval_settings: dict = INITVAL_SETTINGS
@@ -2272,21 +2774,22 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             # If the parameter was parent it is automatically treated as a
             # regression.
             if not name_str_suffix:
-                # No suffix --> Intercept
-                if isinstance(prior_tmp := self.params[tmp_param].prior, dict):
-                    args_tmp = getattr(prior_tmp["Intercept"], "args")
-                    if return_value:
-                        return args_tmp.get("initval", None)
-                    else:
-                        return "initval" in args_tmp
+                # No suffix --> Intercept, unless the parent is not a regression
+                # and so keeps its plain prior.
+                prior_tmp = self.params[tmp_param].prior
+                if isinstance(prior_tmp, dict):
+                    prior_tmp = _get_regression_term_prior(prior_tmp, "Intercept")
+                args_tmp = _get_prior_args(prior_tmp)
+                if return_value:
+                    return args_tmp.get("initval", None)
                 else:
-                    if return_value:
-                        return None
-                    return False
+                    return "initval" in args_tmp
             else:
                 # If the parameter has a suffix --> use it
                 if isinstance(prior_tmp := self.params[tmp_param].prior, dict):
-                    args_tmp = getattr(prior_tmp[name_str_suffix], "args")
+                    args_tmp = _get_prior_args(
+                        _get_regression_term_prior(prior_tmp, name_str_suffix)
+                    )
                     if return_value:
                         return args_tmp.get("initval", None)
                     else:
@@ -2308,8 +2811,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                         return self.params[tmp_param].prior
                     else:
                         return True
-                elif isinstance(self.params[tmp_param].prior, bmb.Prior):
-                    args_tmp = getattr(self.params[tmp_param].prior, "args")
+                elif isinstance(prior_tmp := self.params[tmp_param].prior, bmb.Prior):
+                    args_tmp = _get_prior_args(prior_tmp)
                     if "initval" in args_tmp:
                         if return_value:
                             return args_tmp["initval"]
@@ -2328,7 +2831,9 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             else:
                 # If suffix --> treat as regression and use suffix
                 if isinstance(prior_tmp := self.params[tmp_param].prior, dict):
-                    args_tmp = getattr(prior_tmp[name_str_suffix], "args")
+                    args_tmp = _get_prior_args(
+                        _get_regression_term_prior(prior_tmp, name_str_suffix)
+                    )
                     if return_value:
                         return args_tmp.get("initval", None)
                     else:
@@ -2342,20 +2847,30 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
     def _jitter_initvals(
         self, jitter_epsilon: float = 0.01, vector_only: bool = False
     ) -> None:
-        """Apply controlled jitter to initial values."""
-        if vector_only:
-            self.__jitter_initvals_vector_only(jitter_epsilon)
-        else:
-            self.__jitter_initvals_all(jitter_epsilon)
+        """Apply controlled jitter to initial values.
 
-    def __jitter_initvals_vector_only(self, jitter_epsilon: float) -> None:
+        The jitter comes from a fixed-seed generator, not the global numpy RNG,
+        so the jittered initvals (and so a seeded ``sample()``) are the same in
+        every process.
+        """
+        # ponytail: fixed seed; the jitter only breaks symmetry, and `initvals=`
+        # overrides it when a different start is wanted.
+        rng = np.random.default_rng(0)
+        if vector_only:
+            self.__jitter_initvals_vector_only(jitter_epsilon, rng)
+        else:
+            self.__jitter_initvals_all(jitter_epsilon, rng)
+
+    def __jitter_initvals_vector_only(
+        self, jitter_epsilon: float, rng: np.random.Generator
+    ) -> None:
         # Note: Calling our initial point function here
         # --> operate on untransformed variables
         initial_point_dict = self.initvals
         for name_, starting_value in initial_point_dict.items():
             name_tmp = name_.replace("_log__", "").replace("_interval__", "")
             if starting_value.ndim != 0 and starting_value.shape[0] != 1:
-                starting_value_tmp = starting_value + np.random.uniform(
+                starting_value_tmp = starting_value + rng.uniform(
                     -jitter_epsilon, jitter_epsilon, starting_value.shape
                 ).astype(np.float32)
 
@@ -2363,14 +2878,16 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 dtype = self._initvals[name_tmp].dtype
                 self._initvals[name_tmp] = np.array(starting_value_tmp).astype(dtype)
 
-    def __jitter_initvals_all(self, jitter_epsilon: float) -> None:
+    def __jitter_initvals_all(
+        self, jitter_epsilon: float, rng: np.random.Generator
+    ) -> None:
         # Note: Calling our initial point function here
         # --> operate on untransformed variables
         initial_point_dict = self.initvals
         # initial_point_dict = self.pymc_model.initial_point()
         for name_, starting_value in initial_point_dict.items():
             name_tmp = name_.replace("_log__", "").replace("_interval__", "")
-            starting_value_tmp = starting_value + np.random.uniform(
+            starting_value_tmp = starting_value + rng.uniform(
                 -jitter_epsilon, jitter_epsilon, starting_value.shape
             ).astype(np.float32)
 

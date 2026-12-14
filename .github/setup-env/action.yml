@@ -8,8 +8,8 @@ inputs:
 runs:
   using: "composite"
   steps:
-    - name: Checkout repository
-      uses: actions/checkout@v7
+    # No checkout here: callers must check out first (to load this action at
+    # all), and a second checkout would reset any `ref:` the caller pinned.
 
     # run_tests.yml sets PYTENSOR_FLAGS=blas__ldflags=... -lblas -llapack; the
     # runner image ships only the runtime .so.3 objects, so without the -dev

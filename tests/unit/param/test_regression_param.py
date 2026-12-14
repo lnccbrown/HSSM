@@ -753,7 +753,7 @@ HDDM_LOCATION_PRIOR_CASES = [
         "sz",
         (0.0, np.inf),
         "HalfNormal",
-        {"sigma": 0.5},
+        {"sigma": 0.25},
         True,
         id="sz",
     ),
@@ -761,7 +761,7 @@ HDDM_LOCATION_PRIOR_CASES = [
         "st",
         (0.0, np.inf),
         "HalfNormal",
-        {"sigma": 0.3},
+        {"sigma": 0.15},
         True,
         id="st",
     ),
@@ -1055,7 +1055,7 @@ def test_make_safe_priors(cavanagh_test, caplog, param_name, bounds, is_ddm):
         assert _mu.item() == (lower + upper) / 2
     else:
         assert _mu == (lower + upper) / 2
-    assert intercept_prior._args["sigma"] == 0.25
+    assert intercept_prior._args["sigma"] == (upper - lower) / 4
 
     assert isinstance(slope_prior, bmb.Prior)
     assert slope_prior.dist is None

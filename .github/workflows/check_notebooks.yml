@@ -36,7 +36,7 @@ jobs:
 
     name: Check notebooks (shard ${{ matrix.shard }})
     strategy:
-      # Shards partition the ~37 executed notebooks so no single job can hit
+      # Shards partition the executed notebooks so no single job can hit
       # the 6-hour limit; fail-fast off so a drift run reports the full blast
       # radius, not just the first broken shard.
       fail-fast: false
@@ -73,7 +73,11 @@ jobs:
           for notebook in $(find docs -name "*.ipynb" -not -path "docs/archive/*" | sort); do
             THIS_INDEX=$INDEX
             INDEX=$((INDEX + 1))
-            if [ $((THIS_INDEX % 4)) -ne ${{ matrix.shard }} ]; then
+            # The few long notebooks are pinned to a shard in
+            # .github/notebook-shards.txt so that the shards take about
+            # equally long; every other notebook goes by its position.
+            PIN=$(awk -v nb="$notebook" '$2 == nb {print $1}' .github/notebook-shards.txt)
+            if [ $(( ${PIN:-$THIS_INDEX} % 4 )) -ne ${{ matrix.shard }} ]; then
               continue
             fi
             # Check if notebook is in skip list
@@ -94,6 +98,38 @@ jobs:
             uv run nb-clean clean -o "$notebook"
             if ! uv run --group notebook jupyter nbconvert --ExecutePreprocessor.timeout=10000 --to notebook --execute "$notebook"; then
               echo "::error::Failed to execute notebook: $notebook"
+              EXIT_CODE=1
+            fi
+          done
+          exit $EXIT_CODE
+
+  # The eLife paper's companion notebooks (paper/, marimo). Running them here
+  # puts them on the weekly drift schedule, so an API change that breaks a
+  # printed listing files the drift issue instead of surfacing in a reader's
+  # hands. The notebooks run their listings as printed (about 40 minutes in all).
+  check_paper_notebooks:
+    runs-on: ubuntu-latest
+    if: ${{ inputs.notebook_path == '' && ! contains(github.event.head_commit.message, '[skip fast tests]') }}
+    name: Check paper notebooks
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup environment
+        uses: ./.github/setup-env-notebooks
+        with:
+          python-version: "3.13"
+
+      - name: Run paper notebooks
+        env:
+          MPLBACKEND: Agg
+        run: |
+          EXIT_CODE=0
+          for notebook in paper/[0-9]*.py paper/benchmark/fit_times.py paper/benchmark/logp_sweep.py; do
+            echo "Running $notebook"
+            if ! uv run --group notebook python "$notebook"; then
+              echo "::error::Failed to run paper notebook: $notebook"
               EXIT_CODE=1
             fi
           done
@@ -129,6 +165,14 @@ jobs:
           mkdir -p -- "$artifact_dir"
           printf '%s\n' "$TARGET_NOTEBOOK" > "$artifact_dir/target.txt"
 
+          # Check the committed notebooks for local paths before anything is
+          # cleaned or executed. Run afterwards, the check also scans the
+          # executed copy, whose warnings carry runner paths, and fails on
+          # output that is never published (#1519).
+          uv run python scripts/check_docs_notebook_paths.py \
+            2>&1 | tee "$artifact_dir/privacy.log"
+          privacy_status=${PIPESTATUS[0]}
+
           echo "Cleaning $TARGET_NOTEBOOK"
           uv run nb-clean clean -o "$TARGET_NOTEBOOK"
 
@@ -141,17 +185,12 @@ jobs:
 
           executed_notebook="${TARGET_NOTEBOOK%.ipynb}.nbconvert.ipynb"
           validation_status=1
-          privacy_status=1
           if [[ -f "$executed_notebook" ]]; then
             cp -- "$executed_notebook" "$artifact_dir/"
 
             uv run python scripts/check_executed_notebook.py "$executed_notebook" \
               2>&1 | tee "$artifact_dir/validation.log"
             validation_status=${PIPESTATUS[0]}
-
-            uv run python scripts/check_docs_notebook_paths.py \
-              2>&1 | tee "$artifact_dir/privacy.log"
-            privacy_status=${PIPESTATUS[0]}
           else
             echo "Executed notebook was not produced: $executed_notebook" \
               | tee "$artifact_dir/validation.log"
@@ -163,7 +202,7 @@ jobs:
 
       - name: Upload executed notebook diagnostics
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: executed-notebook-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/executed-notebook/

@@ -96,6 +96,7 @@ pypi-token
 pre-commit
 .github/copilot-instructions.md
 uv.lock
+mlruns/
 
 .claude/CLAUDE.local.md
 
@@ -106,3 +107,4 @@ uv.lock
 
 # local zed configs
 .zed
+mlflow.db

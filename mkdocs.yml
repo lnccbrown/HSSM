@@ -1,3 +1,7 @@
+# Theme, palette, fonts, logo and stylesheets come from the shared brand base
+# (vendored from HSSMSpine docs-brand/; do not redefine them here).
+INHERIT: docs/overrides/.mkdocs-brand-notebooks.yml
+
 site_name: HSSM
 site_url: https://lnccbrown.github.io/HSSM/
 repo_name: lnccbrown/HSSM
@@ -14,12 +18,16 @@ validation:
 not_in_nav: |
   tutorials/attentional_ddm.py
   tutorials/centered_vs_noncentered_basic_logic.py
+  tutorials/choice_only_models.py
+  tutorials/circular_diffusion.py
   tutorials/main_tutorial.py
   tutorials/main_tutorial_scenic_route.py
   tutorials/link_functions.py
   tutorials/parameterization_per_parameter.py
   tutorials/poisson_race.py
   tutorials/random_slope_safe_priors.py
+  tutorials/track_with_mlflow.py
+  how_to/rlssm_analytical_ddm.py
 
 exclude_docs: |
   overrides/
@@ -41,8 +49,11 @@ nav:
       - Model walkthroughs:
           - Hierarchical DDM regressions: tutorials/ddm_hierarchical_tutorial.ipynb
           - Choice-only models: tutorials/choice_only_models.ipynb
+          - Circular diffusion: tutorials/circular_diffusion.ipynb
           - Poisson race models: tutorials/poisson_race.ipynb
           - HMM with DDM emissions: tutorials/hmm_ddm_regime_switching.ipynb
+          - Regime-switching SSMs (RSSSM), two regimes: tutorials/rsssm_regime_switching.ipynb
+          - Regime-switching SSMs (RSSSM), three regimes: tutorials/rsssm_k3.ipynb
           - Attentional DDM (aDDM): tutorials/attentional_ddm.ipynb
       - Reinforcement learning models:
           - RLSSM basics: tutorials/rlssm_basic.ipynb
@@ -63,16 +74,20 @@ nav:
           - Set initial values: tutorials/initial_values.ipynb
           - Use alternative samplers (Bayeux): tutorials/tutorial_bayeux.ipynb
           - Run variational inference: tutorials/variational_inference.ipynb
+          - Fix ddm_st and ddm_normal_st fits that won't converge: how_to/fit_st_models.ipynb
       - Working with results:
           - Plot posteriors and predictions: tutorials/plotting.ipynb
           - Posterior predictive plot gallery: tutorials/ppc_gallery.ipynb
           - Model cartoon plot gallery: tutorials/cartoon_gallery.ipynb
+          - Inspect a model's network: tutorials/network_inspection.ipynb
           - Compare and interpret models: how_to/compare_models.ipynb
           - Get trial-wise parameters: tutorials/tutorial_trial_wise_parameters.ipynb
           - Predict for new or unidentified participants: how_to/predict_new_groups.md
           - Run Bayesian t-tests on the posterior: tutorials/tutorial_bayesian_t_test.ipynb
           - Simulate data with the do-operator: tutorials/do_operator.ipynb
           - Save and load models: tutorials/save_load_tutorial.ipynb
+          - Track fits with MLflow: how_to/track_with_mlflow.md
+          - Track fits with MLflow (notebook): tutorials/track_with_mlflow.ipynb
       - Custom likelihoods and models:
           - Bring your own likelihood (external trainers): how_to/external_trainers.md
           - Custom models from JAX callables: tutorials/jax_callable_contribution_onnx_example.ipynb
@@ -80,8 +95,9 @@ nav:
           - Integrate an sbi NRE (ONNX): tutorials/sbi_nre_integration.ipynb
           - Integrate a BayesFlow NRE (ONNX): tutorials/bayesflow_nre_onnx_integration.ipynb
           - Integrate a BayesFlow LRE (JAX callable): tutorials/bayesflow_lre_integration.ipynb
+          - Use the analytical DDM in an RLSSM: how_to/rlssm_analytical_ddm.ipynb
           - Use the low-level API with PyMC: tutorials/pymc.ipynb
-          - Compile a log-likelihood function: tutorials/compile_logp.ipynb
+          - Compile a log-posterior function: tutorials/compile_logp.ipynb
       - Contributing to HSSM:
           - Developing locally: local_development.md
           - Contribution guide: CONTRIBUTING.md
@@ -100,8 +116,9 @@ nav:
       - HSSM core classes:
           - hssm.HSSM: api/hssm.md
           - hssm.aDDM and hssm.aDDMConfig: api/addm.md
+          - hssm.RSSSM: api/rsssm.md
           - hssm.Param: api/param.md
-          - hssm.ModelConfig: api/model_config.md
+          - Model configuration and response domains: api/model_config.md
           - hssm.Prior: api/prior.md
           - hssm.Link: api/link.md
           - hssm.rl: api/rl.md
@@ -113,6 +130,7 @@ nav:
           - hssm.set_floatX: api/set_floatx.md
           - hssm.show_defaults: api/show_defaults.md
           - hssm.check_data_for_rl: api/check_data_for_rl.md
+          - hssm.track: api/tracking.md
       - Likelihoods:
           - hssm.likelihoods: api/likelihoods.md
       - Working with distributions:
@@ -144,14 +162,19 @@ plugins:
       ignore:
         - tutorials/attentional_ddm.py
         - tutorials/centered_vs_noncentered_basic_logic.py
+        - tutorials/choice_only_models.py
+        - tutorials/circular_diffusion.py
         - tutorials/main_tutorial.py
         - tutorials/main_tutorial_scenic_route.py
         - tutorials/link_functions.py
         - tutorials/parameterization_per_parameter.py
         - tutorials/poisson_race.py
         - tutorials/random_slope_safe_priors.py
+        - tutorials/track_with_mlflow.py
+        - how_to/rlssm_analytical_ddm.py
       execute: true
       execute_ignore:
+        - how_to/fit_st_models.ipynb
         - getting_started/getting_started.ipynb
         - how_to/specify_priors.ipynb
         - how_to/compare_models.ipynb
@@ -164,6 +187,7 @@ plugins:
         - tutorials/hsgp_regression.ipynb
         - tutorials/ddm_hierarchical_tutorial.ipynb
         - tutorials/choice_only_models.ipynb
+        - tutorials/circular_diffusion.ipynb
         - tutorials/choice_only_rlssm.ipynb
         - tutorials/variational_inference.ipynb
         - tutorials/centered_vs_noncentered_basic_logic.ipynb
@@ -174,12 +198,15 @@ plugins:
         - tutorials/blackbox_contribution_onnx_example.ipynb
         - tutorials/compile_logp.ipynb
         - tutorials/do_operator.ipynb
+        - tutorials/network_inspection.ipynb
         - tutorials/save_load_tutorial.ipynb
         - tutorials/tutorial_bayesian_t_test.ipynb
         - tutorials/tutorial_trial_wise_parameters.ipynb
         - tutorials/tutorial_stim_coding.ipynb
         - tutorials/tutorial_p_outlier_regression.ipynb
         - tutorials/hmm_ddm_regime_switching.ipynb
+        - tutorials/rsssm_regime_switching.ipynb
+        - tutorials/rsssm_k3.ipynb
         - archive/hssm_tutorial_workshop_1.ipynb
         - archive/hssm_tutorial_workshop_2.ipynb
         - tutorials/rlssm_basic.ipynb
@@ -197,6 +224,8 @@ plugins:
         - tutorials/bayesflow_nre_onnx_integration.ipynb
         - tutorials/sbi_nre_integration.ipynb
         - tutorials/poisson_race.ipynb
+        - tutorials/track_with_mlflow.ipynb
+        - how_to/rlssm_analytical_ddm.ipynb
         - .ipynb_checkpoints/*.ipynb
       allow_errors: false
       no_prompt: true
@@ -234,9 +263,6 @@ plugins:
             filters:
               - "!^_"
 theme:
-  logo: images/navlogo.png
-  favicon: images/navlogo.png
-  name: material
   custom_dir: docs/overrides
   features:
     - navigation.tracking
@@ -252,30 +278,6 @@ theme:
     - content.action.edit
     - header.autohide
     - announce.dismiss
-  palette:
-    # Palette toggle for automatic mode
-    - media: "(prefers-color-scheme)"
-      scheme: ocean
-      primary: custom
-      toggle:
-        icon: material/brightness-auto
-        name: Switch to light mode
-
-    # Palette toggle for light mode
-    - media: "(prefers-color-scheme: light)"
-      scheme: ocean
-      primary: custom
-      toggle:
-        icon: material/brightness-7
-        name: Switch to dark mode
-
-    # Palette toggle for dark mode
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
-      primary: custom
-      toggle:
-        icon: material/brightness-4
-        name: Switch to system preference
 
 extra:
   release_announcement: true
@@ -285,9 +287,6 @@ extra:
     - icon: material/forum
       link: https://github.com/lnccbrown/HSSM/discussions
   homepage: "https://lnccbrown.github.io/HSSM/"
-
-extra_css:
-  - "styles/extra.css"
 
 markdown_extensions:
   - toc:

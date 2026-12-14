@@ -19,15 +19,19 @@ from ssms.basic_simulators.simulator import simulator
 
 # Original model cartoon plot from gui
 from ..defaults import SupportedModels, default_model_config
+from ..simulator import ssms_model_name
 from .predictive import _legend_order, _process_colors, _process_lines
+from .theme import targets_axes, themed
 from .utils import (
     DEFAULT_PREDICTIVE_COLORS,
     _band_alphas,
     _check_groups_and_groups_order,
     _curve_xy,
+    _draw_observed,
     _get_plotting_df,
     _get_title,
     _hdi_to_intervals,
+    _set_facet_suptitle,
     _subset_df,
     _to_dt_group,
     _use_traces_or_sample,
@@ -73,7 +77,7 @@ def _cartoon_model_meta(model) -> tuple[list[str], list[int]]:
     """
     cfg = default_model_config.get(model.model_name)
     if cfg is not None:
-        return list(cfg["list_params"]), list(cfg["choices"])
+        return list(cfg["list_params"]), list(cfg.get("choices") or model.choices)
     mc = model.model_config
     return list(mc.list_params), list(mc.choices)
 
@@ -118,6 +122,7 @@ def _resolve_uncertainty_from_legacy(
     return None, alpha_mean
 
 
+@targets_axes
 def _plot_model_cartoon_1D(
     data: pd.DataFrame,
     model_name: str,
@@ -191,7 +196,9 @@ def _plot_model_cartoon_1D(
     if list_params is None or choices is None:
         config_tmp = default_model_config[cast("SupportedModels", model_name)]
         list_params = list_params or config_tmp["list_params"]
-        choices = choices or config_tmp["choices"]
+        choices = choices or config_tmp.get("choices")
+        if choices is None:
+            raise ValueError("Model cartoons require categorical responses.")
     model_params = list_params
 
     n_choices = len(choices)
@@ -365,8 +372,7 @@ def _plot_model_cartoon_2D(
             )
 
     if title:
-        g.figure.subplots_adjust(top=0.9)
-        g.figure.suptitle(title)
+        _set_facet_suptitle(g, title)
 
     g.set_xlabels(xlabel)
     g.set_ylabels(ylabel)
@@ -495,6 +501,7 @@ def _make_dt_mean_prior(dt: xr.DataTree) -> xr.DataTree:
     return _make_dt_mean_group(dt, "prior")
 
 
+@themed
 def plot_model_cartoon(
     model,
     dt: xr.DataTree | None = None,
@@ -573,7 +580,8 @@ def plot_model_cartoon(
         The type of predictive distribution to plot, by default "posterior_predictive".
         Can be "posterior_predictive" or "prior_predictive".
     plot_data : optional
-        Whether to plot the observed data, by default True.
+        Whether to plot the observed data, by default True. The data are drawn
+        as a light filled layer beneath the prediction.
     n_samples : optional
         When dt is provided, the number or proportion of predictive samples
         randomly drawn to be used from each chain for plotting. When dt is not
@@ -666,8 +674,9 @@ def plot_model_cartoon(
         color of posterior predictives, in which case an error will be thrown if
         `plot_data` is `True`. When a length-2 iterable, indicates the colors in the
         order of posterior predictives and observed data. The values must be
-        interpretable by matplotlib. When None, use default color palette, by default
-        None.
+        interpretable by matplotlib. When None, use the design-system colors:
+        `plot-predicted` for the prediction and `plot-observed` for the data, by
+        default None.
     linestyles : optional
         Linestyles to use for the different levels of the hue variable. When a `str`,
         the linestyle of both distributions. When a length-2 iterable, indicates the
@@ -740,7 +749,15 @@ def plot_model_cartoon(
     -------
     Axes | FacetGrid | list[FacetGrid]
         The matplotlib `axis` or seaborn `FacetGrid` object containing the plot.
+
+    Notes
+    -----
+    Figures this function creates use the HSSM theme (IBM Plex Sans, ink text
+    on white). Drawing into a figure that was already open, an `ax` you pass
+    or pyplot's current figure, keeps that figure's style.
     """
+    if model.n_choices is None:
+        raise ValueError("Model cartoons require categorical responses.")
     if uncertainty is not None and uncertainty not in ("band", "samples", "both"):
         raise ValueError(
             f"`uncertainty` must be one of 'band', 'samples', 'both', or None, "
@@ -1149,7 +1166,12 @@ def plot_func_model(
     n_trajectories : int, optional
         Number of trajectories to plot. Defaults to 0.
     delta_t_model : float, optional
-        Time step for model simulation. Defaults to 0.01.
+        Time step of the drawn model geometry (boundaries, drift, non-decision
+        time, starting point) and of the example trajectories. Defaults to
+        0.01. It does not apply to the noisy RT simulations behind the
+        predicted histograms: those use the simulator's default time step, as
+        ``sample_posterior_predictive`` does, because a coarser step lengthens
+        the simulated RTs (crossings between grid points go undetected).
     random_state : int | np.random.Generator, optional
         Seed (or an existing Generator, passed through unchanged) for every
         random choice in this renderer. Stream order: one simulator seed for
@@ -1268,7 +1290,13 @@ def plot_func_model(
     # not out to the simulator's 20 s default, which put ~75% of every
     # boundary polyline outside the axes. Noisy RT simulations keep the long
     # default horizon: shortening it would censor slow RTs into -999 and
-    # silently re-normalize the defective densities.
+    # silently re-normalize the defective densities. They also keep the
+    # simulator's default time step rather than delta_t_model: the walker is
+    # only checked against the bounds on the time grid, so a crossing between
+    # two grid points is missed, which acts like bounds widened by about
+    # 0.58 * sqrt(delta_t) and lengthens the RTs. At delta_t_model=0.01 the
+    # predicted histograms were visibly slower than the model's own
+    # posterior predictive (sampled at the simulator's default step).
     max_t_geom = xlim_high + 0.5
     t_s = np.arange(0, max_t_geom, delta_t_model)
 
@@ -1292,11 +1320,12 @@ def plot_func_model(
         # them on that one trial along with the geometry.
         theta_ref = _reduce_theta(theta_mean, obs)
         sim_out = simulator(
-            model=model_name,
+            model=ssms_model_name(model_name),
             theta=theta_mean.values if obs is None else theta_ref.values,
             n_samples=n_reps,
             no_noise=False,
-            delta_t=delta_t_model,
+            # No delta_t: the simulator's default step, as in
+            # sample_posterior_predictive (see the max_t_geom note).
             random_state=int(rng.integers(0, 2**31 - 1)),
         )
 
@@ -1306,7 +1335,7 @@ def plot_func_model(
         # vector (the trial mean by default, trial `obs` when given), so
         # boundary, drift, ndt, and starting point agree by construction.
         sim_out_no_noise = simulator(
-            model=model_name,
+            model=ssms_model_name(model_name),
             theta=theta_ref.values,
             n_samples=1,
             no_noise=True,
@@ -1325,7 +1354,7 @@ def plot_func_model(
             # geometry element of a draw consistent and comparable with the
             # reference geometry.
             posterior_pred_no_noise[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=theta_draws.iloc[[i]].values,
                 n_samples=1,
                 no_noise=True,
@@ -1336,7 +1365,7 @@ def plot_func_model(
 
             # Simulate model: posterior samples
             posterior_pred_sims[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=(
                     theta_samples.loc[(chain, draw), :].values
                     if obs is None
@@ -1344,7 +1373,8 @@ def plot_func_model(
                 ),
                 n_samples=n_reps,
                 no_noise=False,
-                delta_t=delta_t_model,
+                # No delta_t: the simulator's default step, as in
+                # sample_posterior_predictive (see the max_t_geom note).
                 random_state=int(rng.integers(0, 2**31 - 1)),
             )
 
@@ -1366,7 +1396,7 @@ def plot_func_model(
             raise ValueError("No theta values provided but n_trajectories is > 0")
         for i in range(n_trajectories):
             sim_out_traj[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=theta_traj.values,
                 n_samples=1,
                 no_noise=False,
@@ -1616,7 +1646,7 @@ def plot_func_model(
                     draw_mean=False,
                 )
 
-    # Observed data — always a plain line on top of the stack, never banded.
+    # Observed data — the light layer beneath the prediction, never banded.
     if obs_up is not None and obs_down is not None:
         ls_data = (
             linestyle_histogram_data
@@ -1630,13 +1660,14 @@ def plot_func_model(
         )
         for ax_twin, bottom, is_up in twin_sides:
             x_o, y_o = _curve_xy(bin_edges, obs_up if is_up else obs_down, step)
-            ax_twin.plot(
+            _draw_observed(
+                ax_twin,
                 x_o,
                 bottom + hist_scale * y_o,
+                bottom=bottom,
                 color=color_data,
                 linestyle=ls_data,
                 linewidth=lw_data,
-                zorder=4,
                 label="observed" if is_up else "_nolegend_",
             )
 
@@ -2680,7 +2711,10 @@ def plot_func_model_n(
     legend_location : str, default="upper right"
         Location of legend.
     delta_t_model : float, default=0.01
-        Time step size for model cartoon plotting.
+        Time step of the drawn model geometry and of the example
+        trajectories. The noisy RT simulations behind the predicted
+        histograms use the simulator's default time step instead; see
+        ``plot_func_model``.
     add_legend : bool, default=True
         Whether to add legend to plot.
     alpha_mean : float, default=1.0
@@ -2742,7 +2776,7 @@ def plot_func_model_n(
     xlim_low, xlim_high = kwargs.get("xlims", (0, 5))
 
     # Shared horizon/grid; see plot_func_model for why noisy RT sims keep the
-    # simulator's long default horizon instead.
+    # simulator's long default horizon and default time step instead.
     max_t_geom = xlim_high + 0.5
     t_s = np.arange(0, max_t_geom, delta_t_model)
 
@@ -2763,16 +2797,17 @@ def plot_func_model_n(
         # one trial when obs= is given; geometry always from the reduced θ.
         theta_ref = _reduce_theta(theta_mean, obs)
         sim_out = simulator(
-            model=model_name,
+            model=ssms_model_name(model_name),
             theta=theta_mean.values if obs is None else theta_ref.values,
             n_samples=n_reps,
             no_noise=False,
-            delta_t=delta_t_model,
+            # No delta_t: the simulator's default step, as in
+            # sample_posterior_predictive (see the max_t_geom note).
             random_state=int(rng.integers(0, 2**31 - 1)),
         )
 
         sim_out_no_noise = simulator(
-            model=model_name,
+            model=ssms_model_name(model_name),
             theta=theta_ref.values,
             n_samples=1,
             no_noise=True,
@@ -2790,7 +2825,7 @@ def plot_func_model_n(
             # Simulate model: no noise
             # One reduced θ per (chain, draw); see plot_func_model.
             posterior_pred_no_noise[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=theta_draws.iloc[[i]].values,
                 n_samples=1,
                 no_noise=True,
@@ -2803,7 +2838,7 @@ def plot_func_model_n(
             # here (n_samples=1), so the per-choice bands summarized
             # single-rep, near-degenerate histograms.
             posterior_pred_sims[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=(
                     theta_samples.loc[(chain, draw), :].values
                     if obs is None
@@ -2811,7 +2846,8 @@ def plot_func_model_n(
                 ),
                 n_samples=n_reps,
                 no_noise=False,
-                delta_t=delta_t_model,
+                # No delta_t: the simulator's default step, as in
+                # sample_posterior_predictive (see the max_t_geom note).
                 random_state=int(rng.integers(0, 2**31 - 1)),
             )
 
@@ -2828,7 +2864,7 @@ def plot_func_model_n(
             raise ValueError("No theta values provided but n_trajectories is > 0")
         for i in range(n_trajectories):
             sim_out_traj[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=theta_traj.values,
                 n_samples=1,
                 no_noise=False,
@@ -2843,7 +2879,11 @@ def plot_func_model_n(
     # choices is threaded in by _plot_model_cartoon_1D (from model.model_config);
     # fall back to the registry for built-in models called directly.
     if choices is None:
-        choices = default_model_config[cast("SupportedModels", model_name)]["choices"]
+        choices = default_model_config[cast("SupportedModels", model_name)].get(
+            "choices"
+        )
+        if choices is None:
+            raise ValueError("Model cartoons require categorical responses.")
 
     # Shared bin edges for every histogram on this axis (see plot_func_model).
     if bins is None:
@@ -3052,13 +3092,14 @@ def plot_func_model_n(
         )
         for i, choice in enumerate(choices):
             x_o, y_o = _curve_xy(bin_edges, obs_densities[choice], step)
-            axis.plot(
+            _draw_observed(
+                axis,
                 x_o,
                 bottom + hist_scale * y_o,
+                bottom=bottom,
                 color=TRAJ_COLOR_DEFAULT_DICT[choice],
                 linestyle=ls_data,
                 linewidth=lw_data,
-                zorder=4,
                 label="observed" if i == 0 else "_nolegend_",
             )
 

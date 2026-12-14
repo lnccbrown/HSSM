@@ -10,7 +10,7 @@ bmb.Prior but adds the following:
 """
 
 from collections.abc import Callable
-from copy import deepcopy
+from copy import copy, deepcopy
 from statistics import mean
 from typing import Any
 
@@ -18,7 +18,6 @@ import bambi as bmb
 import numpy as np
 import pymc as pm
 from bambi.backend.pymc.utils import get_distribution
-from bambi.priors.prior import format_arg
 
 pymc_dist_args = ["rng", "initval", "dims", "observed", "total_size", "transform"]
 
@@ -88,18 +87,12 @@ class Prior(bmb.Prior):  # noqa: PLW1641
 
     def __str__(self) -> str:
         """Create the printout of the object."""
-        args = self._args if self.is_truncated else self.args
-        args_str = ", ".join(
-            [
-                (
-                    f"{k}: {format_arg(v, 4)}"
-                    if not isinstance(v, type(self))
-                    else f"{k}: {v}"
-                )
-                for k, v in args.items()
-            ]
-        )
-        return f"{self.name}({args_str})"
+        if not self.is_truncated:
+            return super().__str__()
+        # Truncation moves the user's arguments to `_args`; display those.
+        shown = copy(self)
+        shown.args = self._args
+        return bmb.Prior.__str__(shown)
 
     def __repr__(self) -> str:
         """Create the string representation of the object."""
@@ -269,7 +262,7 @@ def get_default_prior(
 
     The following summarizes default priors for each type of term:
 
-    * common_intercept: Bounded Normal prior (N(mean(bounds), 0.25)).
+    * common_intercept: Bounded Normal prior (N(mean(bounds), width(bounds) / 4)).
     * common: Normal prior (N(0, 0.25)).
     * group_intercept: Normal prior N(N(0, 0.25), Weibull(1.5, 0.3)). Under a
       transformed link this correctly lives on an unbounded predictor scale. Safe
@@ -310,8 +303,15 @@ def get_default_prior(
                 # TODO: Make it more specific.
                 prior = generate_prior("Normal", bounds=bounds)
             else:
+                # A quarter of the width puts the bounds 2 SD from the mean, so the
+                # prior is weakly informative across the whole range. For LAN
+                # models the bounds are the training range, and a fixed SD of 0.25
+                # pulled typical values (t near 0.3, v near 1) toward the middle.
                 prior = generate_prior(
-                    "Normal", mu=mean(bounds), sigma=0.25, bounds=bounds
+                    "Normal",
+                    mu=mean(bounds),
+                    sigma=(bounds[1] - bounds[0]) / 4,
+                    bounds=bounds,
                 )
     elif term_type == "group_intercept":
         prior = generate_prior("Normal", mu="Normal", sigma="Weibull")
@@ -370,8 +370,10 @@ HDDM_MU: dict[Any, Any] = {
     "z": {"dist": "Beta", "alpha": 10, "beta": 10},
     "t": {"dist": "Gamma", "mu": 0.2, "sigma": 0.2},
     "sv": {"dist": "HalfNormal", "sigma": 2.0},
-    "st": {"dist": "HalfNormal", "sigma": 0.3},
-    "sz": {"dist": "HalfNormal", "sigma": 0.5},
+    # Half of the scales used up to 0.6.0 (0.3 and 0.5), which were priors on
+    # the full widths: full_ddm reads st and sz as half-widths.
+    "st": {"dist": "HalfNormal", "sigma": 0.15},
+    "sz": {"dist": "HalfNormal", "sigma": 0.25},
     "p_outlier": {"dist": "Beta", "alpha": 5, "beta": 100},
 }
 

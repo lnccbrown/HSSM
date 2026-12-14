@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from matplotlib.collections import PolyCollection
+from matplotlib.colors import to_hex
 
 from hssm.plotting.model_cartoon import (
     _add_uncertain_histograms,
@@ -61,6 +62,16 @@ def _observed():
     return pd.DataFrame(
         {"rt": [0.5, 0.7, -0.6, 0.9, -0.8, 0.55], "response": [1, 1, -1, 1, -1, 1]}
     )
+
+
+def _layers(ax):
+    return [*ax.get_lines(), *ax.collections]
+
+
+def _color(artist):
+    if isinstance(artist, PolyCollection):
+        return to_hex(artist.get_facecolor()[0])
+    return to_hex(artist.get_color())
 
 
 def _render(uncertainty, **overrides):
@@ -298,6 +309,37 @@ class TestThetaReduction:
 
 
 class TestSimulationRouting:
+    def test_full_ddm_uses_the_simulator_its_config_names(self, monkeypatch):
+        """The cartoon simulates full_ddm as `simulate_data` does (#1564)."""
+        import hssm.plotting.model_cartoon as mc
+
+        theta_mean = pd.DataFrame(
+            {"v": [0.5] * 6, "a": 1.2, "z": 0.5, "t": 0.5, "sz": 0.1, "sv": 0.5}
+        ).assign(st=0.2)
+        models: list[str] = []
+        real_simulator = mc.simulator
+
+        def recording(*args, **kw):
+            models.append(kw["model"])
+            return real_simulator(*args, **kw)
+
+        monkeypatch.setattr(mc, "simulator", recording)
+        _, ax = plt.subplots()
+        plot_func_model(
+            model_name="full_ddm",
+            axis=ax,
+            theta_mean=theta_mean,
+            theta_samples=None,
+            data=_observed(),
+            n_reps=2,
+            random_state=0,
+            uncertainty=None,
+            intervals=None,
+        )
+        plt.close("all")
+
+        assert models and set(models) == {"full_ddm_rv"}
+
     def test_obs_conditions_every_simulated_layer(self, monkeypatch):
         import hssm.plotting.model_cartoon as mc
 
@@ -419,6 +461,38 @@ class TestSimulationRouting:
         for c in rt_hist:
             assert "max_t" not in c
 
+    def test_noisy_rt_sims_use_simulator_default_step(self, monkeypatch):
+        """delta_t_model sets the drawn geometry, not the predicted RTs.
+
+        The predicted histograms must sample the same predictive as
+        sample_posterior_predictive, which calls the simulator without a
+        delta_t. A coarser step lengthens the simulated RTs (crossings between
+        grid points are missed), so the noisy RT sims must not receive
+        delta_t_model, while geometry and trajectories still do.
+        """
+        import hssm.plotting.model_cartoon as mc
+
+        calls: list[dict] = []
+        real_simulator = mc.simulator
+
+        def recording(*args, **kw):
+            calls.append(kw)
+            return real_simulator(*args, **kw)
+
+        monkeypatch.setattr(mc, "simulator", recording)
+        _render("band", n_trajectories=2, delta_t_model=0.02)
+        plt.close("all")
+
+        no_noise = [c for c in calls if c.get("no_noise")]
+        noisy = [c for c in calls if not c.get("no_noise")]
+        traj = [c for c in noisy if c.get("smooth_unif") is False]
+        rt_hist = [c for c in noisy if "smooth_unif" not in c]
+        assert no_noise and traj and rt_hist
+        for c in no_noise + traj:
+            assert c["delta_t"] == pytest.approx(0.02)
+        for c in rt_hist:
+            assert "delta_t" not in c
+
 
 class TestUncertainHistogramLayers:
     def _densities(self, n_draws=6, n_bins=10):
@@ -532,15 +606,28 @@ class TestUncertainHistogramLayers:
 
 
 class TestPlotFuncModel:
+    @pytest.mark.parametrize("uncertainty", [None, "samples", "band", "both"])
+    def test_observed_data_is_a_fill_beneath_the_predictive_layers(self, uncertainty):
+        fig, ax, up, down = _render(uncertainty, color_data="#00ff00")
+        for twin in (up, down):
+            observed = [a for a in _layers(twin) if _color(a) == "#00ff00"]
+            predicted = [a for a in _layers(twin) if a not in observed]
+            assert any(isinstance(a, PolyCollection) for a in observed)
+            assert predicted
+            assert max(a.get_zorder() for a in observed) < min(
+                a.get_zorder() for a in predicted
+            )
+        plt.close("all")
+
     def test_band_mode_full_census(self):
         fig, ax, up, down = _render("band")
         for twin in (up, down):
             polys = [c for c in twin.collections if isinstance(c, PolyCollection)]
-            assert len(polys) == 2
+            assert len(polys) == 3  # two bands + the observed fill
             assert all(p.get_linewidth() == 0 for p in polys)
-            # mean (zorder 3) + observed (zorder 4)
+            # observed outline (zorder 0.5) beneath the mean (zorder 3)
             zorders = sorted(ln.get_zorder() for ln in twin.get_lines())
-            assert zorders == [3, 4]
+            assert zorders == [0.5, 3]
         # geometry: 4 boundary ribbons (zorder 1010) + one drift band per
         # interval (zorder 1012) on the main axis — all filled, none dashed
         polys_main = [c for c in ax.collections if isinstance(c, PolyCollection)]
@@ -574,8 +661,12 @@ class TestPlotFuncModel:
         assert len(up.get_lines()) == n_draws + 2
         expected_alpha = float(np.clip(4.0 / n_draws, 0.02, 0.25))
         assert up.get_lines()[0].get_alpha() == pytest.approx(expected_alpha)
-        # no histogram or boundary bands anywhere ...
-        assert not [c for c in up.collections if isinstance(c, PolyCollection)]
+        # no histogram or boundary bands anywhere (the observed fill is zorder 0) ...
+        assert not [
+            c
+            for c in up.collections
+            if isinstance(c, PolyCollection) and c.get_zorder() > 0
+        ]
         assert not [c for c in ax.collections if isinstance(c, PolyCollection)]
         # ... but the ndt envelope (graded axvspans) is drawn in every mode
         assert len(ax.patches) == len(INTERVALS)
@@ -585,10 +676,10 @@ class TestPlotFuncModel:
 
     def test_uncertainty_none_reproduces_legacy_census(self):
         fig, ax, up, down = _render(None)
-        # twins: plug-in mean + observed lines only, no collections
+        # twins: plug-in mean + observed layer only
         for twin in (up, down):
             assert len(twin.get_lines()) == 2
-            assert not twin.collections
+            assert [c.get_zorder() for c in twin.collections] == [0]  # observed
         # main axis: reference geometry only — 2 bounds + drift + ndt line...
         assert len(ax.get_lines()) == 4
         # ...and the start-point scatter
@@ -602,14 +693,14 @@ class TestPlotFuncModel:
 
         theta_mean, _ = _theta_frames()
         # reproduce the renderer's seeding protocol: one Generator, simulator
-        # seeds drawn positionally (the plug-in sim's seed is the first draw)
+        # seeds drawn positionally (the plug-in sim's seed is the first draw);
+        # no delta_t, as in the renderer (simulator default step)
         rng = np.random.default_rng(0)
         sim_out = simulator(
             model="ddm",
             theta=theta_mean.values,
             n_samples=2,
             no_noise=False,
-            delta_t=0.01,
             random_state=int(rng.integers(0, 2**31 - 1)),
         )
         edges = np.arange(-0.05, 5, 0.05)
@@ -621,6 +712,48 @@ class TestPlotFuncModel:
             mean_line.get_ydata() - (mean_line.get_ydata() - y).min(), y, atol=1e-8
         )
         plt.close("all")
+
+    def test_predicted_rts_match_first_passage_closed_form(self, monkeypatch):
+        """The predicted RTs carry no visible time-discretization bias.
+
+        With v=0 and z=0.5 the decision time is the exit time of a standard
+        Brownian motion started midway in an interval of width 2a, whose mean
+        is a**2, so E[RT] = t + a**2 = 0.55 s here. A walker checked against
+        the bounds only every delta_t misses crossings between grid points;
+        to first order this widens each bound by 0.5826 * sqrt(delta_t)
+        (Broadie, Glasserman & Kou, 1997), a bias of about +0.062 s at
+        delta_t=0.01 and +0.019 s at the simulator's default 0.001. The
+        0.04 s tolerance separates the two by more than 15 Monte Carlo
+        standard errors (about 0.001 s with 40 000 RTs).
+        """
+        import hssm.plotting.model_cartoon as mc
+
+        captured: list[np.ndarray] = []
+        real_simulator = mc.simulator
+
+        def recording(*args, **kw):
+            out = real_simulator(*args, **kw)
+            if not kw.get("no_noise") and "smooth_unif" not in kw:
+                captured.append(np.asarray(out["rts"]).ravel())
+            return out
+
+        monkeypatch.setattr(mc, "simulator", recording)
+        theta_mean = pd.DataFrame({"v": [0.0], "a": [0.5], "z": [0.5], "t": [0.3]})
+        fig, ax = plt.subplots()
+        plot_func_model(
+            model_name="ddm",
+            axis=ax,
+            theta_mean=theta_mean,
+            data=None,
+            n_reps=40_000,
+            random_state=0,
+        )
+        plt.close("all")
+
+        (rts,) = captured  # the plug-in simulation behind the predicted curve
+        rts = rts[rts != -999]
+        assert rts.size == 40_000
+        assert abs(rts.mean() - (0.3 + 0.5**2)) < 0.04
 
     def test_zorder_semantic_stack(self):
         fig, ax, up, down = _render("both")
@@ -789,7 +922,7 @@ class TestPlotFuncModel:
             linestyle_histogram="--",
         )
         mean_line = [ln for ln in up.get_lines() if ln.get_zorder() == 3][0]
-        obs_line = [ln for ln in up.get_lines() if ln.get_zorder() == 4][0]
+        obs_line = [ln for ln in up.get_lines() if ln.get_zorder() == 0.5][0]
         assert mean_line.get_color() == "red"
         assert mean_line.get_linestyle() == "--"
         assert obs_line.get_color() == "green"
@@ -882,12 +1015,22 @@ class TestPlotFuncModelN:
         plot_func_model_n(**kwargs)
         return fig, ax
 
+    def test_observed_data_is_a_fill_beneath_the_predictive_layers(self):
+        fig, ax = self._render_n("band")
+        predicted_means = [ln for ln in ax.get_lines() if ln.get_zorder() == 3]
+        observed = [a for a in _layers(ax) if a.get_zorder() < 1]
+        fills = [a for a in observed if isinstance(a, PolyCollection)]
+        assert predicted_means
+        assert len(fills) == 3  # one per choice
+        assert {_color(a) for a in fills} == {_color(ln) for ln in predicted_means}
+        plt.close("all")
+
     def test_band_mode_per_choice_collections(self):
         fig, ax = self._render_n("band")
         polys = [c for c in ax.collections if isinstance(c, PolyCollection)]
         ribbons = [c for c in polys if c.get_zorder() == 1010]
         drift_bands = [c for c in polys if c.get_zorder() == 1012]
-        hist_bands = [c for c in polys if c.get_zorder() < 1000]
+        hist_bands = [c for c in polys if 0 < c.get_zorder() < 1000]
         assert len(hist_bands) == 3 * len(INTERVALS)  # per-choice histograms
         assert len(ribbons) == len(INTERVALS)  # single upward bound
         assert len(drift_bands) == 3 * len(INTERVALS)  # per-choice drift cones
@@ -948,6 +1091,34 @@ class TestPlotFuncModelN:
         seeds = [kw["random_state"] for kw in noisy]
         assert len(set(seeds)) == len(seeds)
 
+    def test_noisy_rt_sims_use_simulator_default_step(self, monkeypatch):
+        """delta_t_model sets the geometry, not the predicted RTs (>2 choices).
+
+        Same contract as the 2-choice renderer (see TestSimulationRouting).
+        """
+        import hssm.plotting.model_cartoon as mc
+
+        calls: list[dict] = []
+        real_simulator = mc.simulator
+
+        def recording(*args, **kw):
+            calls.append(kw)
+            return real_simulator(*args, **kw)
+
+        monkeypatch.setattr(mc, "simulator", recording)
+        self._render_n("band", n_trajectories=1, delta_t_model=0.02)
+        plt.close("all")
+
+        no_noise = [c for c in calls if c.get("no_noise")]
+        noisy = [c for c in calls if not c.get("no_noise")]
+        traj = [c for c in noisy if c.get("smooth_unif") is False]
+        rt_hist = [c for c in noisy if "smooth_unif" not in c]
+        assert no_noise and traj and rt_hist
+        for c in no_noise + traj:
+            assert c["delta_t"] == pytest.approx(0.02)
+        for c in rt_hist:
+            assert "delta_t" not in c
+
     def test_hist_height_auto_single_axis(self, monkeypatch):
         """'auto' scales the histograms to HIST_HEIGHT_MARGIN of the headroom.
 
@@ -962,11 +1133,11 @@ class TestPlotFuncModelN:
         def tallest(margin: float) -> float:
             monkeypatch.setattr(mc, "HIST_HEIGHT_MARGIN", margin)
             fig, ax = self._render_n("band", hist_height="auto")
-            # zorder 4 are the per-choice mean histogram curves
+            # zorder 0.5 are the per-choice observed histogram curves
             tops = [
                 float(np.max(ln.get_ydata()) - np.min(ln.get_ydata()))
                 for ln in ax.get_lines()
-                if ln.get_zorder() == 4
+                if ln.get_zorder() == 0.5
             ]
             plt.close("all")
             assert tops, "no histogram curves found"
