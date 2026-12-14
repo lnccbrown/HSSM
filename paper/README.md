@@ -54,6 +54,9 @@ cells also need the Graphviz `dot` program on the system path.
 `colab/` holds a Jupyter version of every notebook. Its first cell installs
 the releases the paper describes (HSSM 0.7.0, ssm-simulators 0.17.1 and, where
 needed, LANfactory 0.12.0), so nothing has to be set up.
+Colab ships TensorFlow, which the notebooks do not use; after the first cell
+pip may report a dependency conflict between it and `h5py`. The message can
+be ignored.
 
 | Notebook | Colab |
 |---|---|
