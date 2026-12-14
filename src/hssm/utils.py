@@ -36,7 +36,7 @@ def _response_evaluate_new_data(model: bmb.Model, data: pd.DataFrame) -> np.ndar
     """Evaluate a model's response term against a new dataframe.
 
     Replaces ``bambi.utils.response_evaluate_new_data``, which was removed in the
-    bambi 0.20 rewrite. The logic is unchanged: rebuild the response side of the
+    bambi rewrite. The logic is unchanged: rebuild the response side of the
     formula against ``data`` using the environment the model was created in.
 
     Parameters
@@ -285,7 +285,7 @@ def _make_dist_kwargs_and_coords(
     """Map the likelihood parameters to posterior draws, plus the response coords.
 
     A port of the ``Family._make_dist_kwargs_and_coords`` helper that bambi
-    removed in 0.20; HSSM still evaluates the log-likelihood draw by draw and
+    removed in its rewrite; HSSM still evaluates the log-likelihood draw by draw and
     needs the parameters as plain arrays.
 
     Parameters

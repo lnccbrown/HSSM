@@ -12,7 +12,7 @@ third):
    shared-variable storage, which breaks any later default-backend (numba)
    compiled function — notably ``approx.sample()``. Upstream:
    pymc-devs/pymc#8360.
-3. bambi 0.20 stores the response and the ``__obs__`` dim length as shared
+3. The bambi rewrite stores the response and the ``__obs__`` dim length as shared
    variables, and derives shapes from them: it broadcasts every response
    parameter with ``pt.broadcast_to(value, (model.dim_lengths["__obs__"],))``,
    and HSSM's missing-data logp slices on ``n_missing = sum(rt == -999)``

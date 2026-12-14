@@ -83,7 +83,7 @@ _new_sampler_mapping: dict[str, Literal["pymc", "numpyro", "blackjax"]] = {
 }
 
 
-# bambi >= 0.20 writes out-of-sample predictions (`Model.predict(data=...)`) to
+# The bambi rewrite writes out-of-sample predictions (`Model.predict(data=...)`) to
 # these groups instead of `posterior_predictive`. HSSM folds the response draws
 # back into `posterior_predictive` so in- and out-of-sample results look alike.
 _BAMBI_PREDICTIONS_GROUPS = ("predictions", "predictions_constant_data")
@@ -1035,7 +1035,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 # Gate on the *resolved* backend: it is a named parameter,
                 # so it never appears in vi_kwargs.
                 #
-                # bambi 0.20 keeps the data and the `__obs__` dim length as
+                # The bambi rewrite keeps the data and the `__obs__` dim length as
                 # shared variables and derives shapes from them, which the
                 # JAX linker cannot trace. Freeze them to constants for the
                 # fit, as pymc's JAX samplers do (#1328). A user-supplied
@@ -1098,14 +1098,14 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         # basic random-variables (in which case they should never
         # appear trial-wise).
 
-        # bambi 0.20 also builds every constant marginal parameter (a fixed
+        # The bambi rewrite also builds every constant marginal parameter (a fixed
         # `p_outlier`, a fixed `z`, the `0.0` placeholder of a fixed-vector
         # parameter) as a `pm.Deterministic` and traces it. Older bambi never
         # stored these, so we drop them too: a constant in the trace only adds
         # noise rows to `az.summary` and `plot_trace`. Any parameter bambi built
         # as a deterministic is therefore dropped, regardless of its kind.
 
-        # The `*_Intercept_centered` RVs that bambi 0.20 keeps alongside the
+        # The `*_Intercept_centered` RVs that the bambi rewrite keeps alongside the
         # uncentered `*_Intercept` deterministic are deliberately kept: they are
         # the model's actual free RVs, and bambi's `predict` and
         # `compute_log_likelihood` (via `pm.compute_deterministics`) raise a
@@ -1261,7 +1261,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         """Remove and return the response draws bambi's ``predict`` wrote to ``dt``.
 
         In sample, bambi stores them in ``posterior_predictive``. Out of sample
-        (``data`` given), bambi >= 0.20 stores them, together with the trial-wise
+        (``data`` given), the bambi rewrite stores them, together with the trial-wise
         likelihood parameters, in ``predictions`` (plus ``predictions_constant_data``).
         Only the response variable is kept, so both cases yield the same layout.
         """
@@ -1646,8 +1646,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         other columns do not matter. The plotting functions pass
         `data=self.data`, which is accepted.
         """
-        # Bambi 0.19 and 0.20 still accept "pps", a deprecated alias of "response".
-        if data is None or kind not in ("response", "pps"):
+        if data is None or kind != "response":
             return
         fixed_vector_names = [
             name
@@ -1846,8 +1845,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         # Bambi >= 0.17 renamed kind="mean" to kind="response_params".
         self.model.predict(prior_predictive, kind="response_params", inplace=True)
 
-        # clean: bambi 0.20 traces fixed parameters (e.g. `p_outlier`) as constant
-        # deterministics; forward sampling from `prior` rejects them (#1329).
+        # clean: the bambi rewrite traces fixed parameters (e.g. `p_outlier`) as
+        # constant deterministics; forward sampling from `prior` rejects them (#1329).
         deterministic_names = {var_.name for var_ in self.pymc_model.deterministics}
         prior_predictive["prior"] = (
             prior_predictive["posterior"]
@@ -2631,7 +2630,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             # strip name of `_log__` and `_interval__` suffixes
             name_tmp = name_.replace("_log__", "").replace("_interval__", "")
 
-            # When a formula has common predictors, bambi (>= 0.20) centers them
+            # When a formula has common predictors, the bambi rewrite centers them
             # and names the free intercept RV `<param>_Intercept_centered`;
             # `<param>_Intercept` becomes a Deterministic. The centered RV is
             # the one old bambi fit under the uncentered name, so it takes the
@@ -2687,7 +2686,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
     def _remap_centered_intercept_initvals(self, initvals: dict) -> dict:
         """Move user initvals from a `<param>_Intercept` deterministic to its RV.
 
-        With common predictors, bambi (>= 0.20) samples `<param>_Intercept_centered`
+        With common predictors, the bambi rewrite samples `<param>_Intercept_centered`
         and makes `<param>_Intercept` a Deterministic. PyMC silently ignores
         initvals keyed on a Deterministic, so remap them to the centered RV, the
         same way `_postprocess_initvals_deterministic` remaps HSSM's defaults.

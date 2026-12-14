@@ -469,10 +469,8 @@ def test_predict_rejects_new_data_with_fixed_vector_params():
     new_data = model.data.copy()
     new_data["rt"] = new_data["rt"] + 0.5
 
-    # "pps" is the deprecated alias of "response" in Bambi 0.19 and 0.20.
-    for kind in ("response", "pps"):
-        with pytest.raises(ValueError, match="fixed to a vector"):
-            model.predict(idata=_fixed_t_posterior(), kind=kind, data=new_data)
+    with pytest.raises(ValueError, match="fixed to a vector"):
+        model.predict(idata=_fixed_t_posterior(), kind="response", data=new_data)
 
     # The parameters themselves need no fixed-vector value for new rows.
     model.predict(

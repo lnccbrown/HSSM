@@ -42,9 +42,9 @@ predictors are centered too, so `v ~ 1 + c` also produces both variables.
 ## The intercept prior keeps its meaning
 
 A prior you set on `Intercept` applies to `v_Intercept_centered`, the intercept
-at the predictor means. Bambi did this before version 0.20 as well. It sampled
+at the predictor means. Bambi did this before its rewrite as well. It sampled
 the centered intercept, stored it under the name `v_Intercept`, and converted it
-back to the original scale after sampling. Bambi 0.20 makes the same
+back to the original scale after sampling. The rewrite makes the same
 distinction visible in the model graph and in the trace.
 
 ## Predictor centering is not non-centering
@@ -52,14 +52,15 @@ distinction visible in the model graph and in the trace.
 HSSM's `noncentered` argument controls something else. It selects how
 group-specific (hierarchical) terms are parameterized:
 
-- `noncentered=True` (the default) samples a standardized `v_1|g_offset` and
-  records `v_1|g` as a deterministic, `v_1|g_offset * v_1|g_sigma`;
+- `noncentered=True` (the default) samples `v_1|g` on a standardized scale,
+  `(v_1|g - mu) / v_1|g_sigma`, through a transform of `v_1|g` itself;
 - `noncentered=False` samples `v_1|g` directly.
 
-This setting affects group-specific terms only. It adds `*_offset` variables
-and never a `_noncentered` suffix. Predictor centering affects only the common
-intercept. The two settings are independent: `v ~ 1 + x + (1|g)` with the
-defaults has both `v_Intercept_centered` and `v_1|g_offset`. See
+This setting affects group-specific terms only, and adds no variables: the
+trace holds `v_1|g` on its original scale either way. Predictor centering
+affects only the common intercept. The two settings are independent:
+`v ~ 1 + x + (1|g)` with the defaults has `v_Intercept_centered` and a
+non-centered `v_1|g`. See
 [Centered vs. non-centered parameterizations](../tutorials/centered_vs_noncentered_basic_logic.ipynb)
 for that choice.
 
