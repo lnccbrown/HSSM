@@ -75,7 +75,6 @@ This work is in progress; entries are added as each sub-issue lands.
    `prior_predictive` (previously `observed_data` used `rt,response_extra_dim_0`).
    `sample_posterior_predictive` raises a `ValueError` when the posterior lacks a free random
    variable of the model, such as `v_Intercept_centered` in a trace saved before the Bambi rewrite.
-   Missing `*_offset` variables are allowed when the corresponding base term is present.
    Previously, out-of-sample prediction silently drew the missing variable from its prior.
    Resample such traces.
 
@@ -116,6 +115,15 @@ This work is in progress; entries are added as each sub-issue lands.
     parameter's `{parent}_mean` alias (e.g. `v_mean`), so a covariate such as `rt_mean` keeps its
     coefficient `v_rt_mean` in the trace. The unused `hssm.utils.make_alias_dict_from_parent` and
     is removed.
+
+12. **Non-centered group terms are sampled through a transform, not an `*_offset` variable.**
+    With `noncentered=True`, the rewrite samples `v_1|participant_id` on a standardized scale
+    through a location-scale transform of the variable itself; the trace keeps it on its
+    original scale and no longer has `v_1|participant_id_offset`. Code that read, fixed
+    (`sample_do`) or initialized the `*_offset` variables should use the group term instead.
+    PyMC cannot map a `start` value for such a term back through its transform, so
+    `vi(start=...)` raises a `ValueError` if `start` contains a `*_locscale__` key. Leave those
+    keys out; PyMC then starts the term at its population mean.
 
 #### Dependency changes:
 

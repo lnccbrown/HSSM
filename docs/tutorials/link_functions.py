@@ -591,8 +591,8 @@ def _(mo):
     \]
 
     Here `x` owns the population effect and `x|participant_id` must have mean
-    zero. It can use Bambi's non-centered `sigma * offset` form because zero is
-    the intended location.
+    zero, so Bambi can sample it non-centered, on a standardized scale around
+    that zero location.
 
     If the common `x` is absent, one group term can instead own the location:
 
@@ -769,8 +769,13 @@ def _(bmb, format_prior, group_location_models, link_name, mo, np, pd):
                     if _prior.noncentered is False
                     else "non-centered zero-mean deviation"
                 ),
-                "direct group RV": _prefix in _free_vars,
-                "offset RV": f"{_prefix}_offset" in _free_vars,
+                "group RV": _prefix in _free_vars,
+                "standardized": getattr(
+                    _model.pymc_model.rvs_to_transforms.get(_model.pymc_model[_prefix]),
+                    "name",
+                    None,
+                )
+                == "locscale",
             }
         )
 
@@ -804,10 +809,9 @@ def _(bmb, format_prior, group_location_models, link_name, mo, np, pd):
     assert _gen_logit_prior.noncentered is False
     assert not isinstance(_matched_prior.args["mu"], bmb.Prior)
     assert np.all(np.asarray(_matched_prior.args["mu"]) == 0.0)
-    assert group_location_prior_table.iloc[:3]["direct group RV"].all()
-    assert not group_location_prior_table.iloc[:3]["offset RV"].any()
-    assert not group_location_prior_table.iloc[3]["direct group RV"]
-    assert group_location_prior_table.iloc[3]["offset RV"]
+    assert group_location_prior_table["group RV"].all()
+    assert not group_location_prior_table.iloc[:3]["standardized"].any()
+    assert group_location_prior_table.iloc[3]["standardized"]
     mo.Html(group_location_prior_table.to_html(index=False, border=0))
     return (group_location_prior_table,)
 
@@ -817,7 +821,7 @@ def _(mo):
     mo.md("""
     The first three rows all have one unmatched group intercept and therefore
     one population-location owner. HSSM sets only those generated priors to
-    `noncentered=False`, retaining a direct group random variable and its
+    `noncentered=False`, sampling the group random variable directly with its
     location hyperprior.
 
     Their links change what that location means:
@@ -882,7 +886,7 @@ def _(mo):
     ### Identity-linked HDDM group location
 
     The direct `a_1|participant_id` node receives its population location and
-    scale from the Gamma hierarchy. No offset node replaces that location.
+    scale from the Gamma hierarchy, and is sampled directly (centered).
     HSSM's likelihood bounds still apply, but finite coefficient bounds are not
     automatically propagated to generic identity-linked group priors. A bound on
     one coefficient would not constrain the complete predictor after other effects
@@ -945,7 +949,7 @@ def _(mo):
     ### Matched non-centered deviation
 
     Common `v_x` owns the population slope. The participant deviation has a
-    scale and offset but no free group mean, which is the faithful non-centered
+    scale and is sampled standardized, with no free group mean: the faithful non-centered
     representation for this matched case.
     """)
     return
