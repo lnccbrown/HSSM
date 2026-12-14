@@ -9,6 +9,8 @@ post-hoc functions and the default sampler.
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -302,3 +304,65 @@ def test_lan_emissions_raise(panel):
     """Per-person P is untested with LAN emissions, so it raises before any build."""
     with pytest.raises(NotImplementedError, match="untested in hierarchical models"):
         _model(panel, loglik_kind="approx_differentiable")
+
+
+def _pooling_notes(caplog):
+    """The warning and info messages ``warn_about_pooling`` logged, by level."""
+    return [
+        (rec.levelno, rec.message)
+        for rec in caplog.records
+        if "not partially pooled" in rec.message or "leaves out" in rec.message
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pooling", "named", "info"),
+    [
+        ("none", "v, a, z and t are", False),
+        (PartialPooling(params=("v", "a", "z")), "t is", True),
+    ],
+    ids=["none", "partial"],
+)
+def test_warns_unless_v_a_z_t_are_pooled(panel, caplog, pooling, named, info):
+    """A matrix per participant warns until every free v, a, z and t is pooled."""
+    with caplog.at_level(logging.INFO, logger="hssm"):
+        _model(panel, pooling=pooling, switching=("v", "a"))
+    notes = _pooling_notes(caplog)
+    assert notes[0][0] == logging.WARNING
+    assert f"{named} not partially pooled" in notes[0][1]
+    # PartialPooling also says that it shares what it leaves out.
+    assert [level for level, _ in notes[1:]] == ([logging.INFO] if info else [])
+
+
+def test_no_pooling_notes_when_every_free_parameter_is_pooled(panel, caplog):
+    """Pooled or fixed, every one of v, a, z and t: nothing to warn about."""
+    with caplog.at_level(logging.INFO, logger="hssm"):
+        _model(
+            panel,
+            pooling=PartialPooling(params=("v", "a", "z", "t")),
+            switching=("v", "a"),
+        )
+        _model(panel, pooling=PartialPooling(params=("v", "a", "t")), z=0.5)
+        # One participant has nothing to pool.
+        _model(panel[panel["participant_id"] == 0])
+    assert _pooling_notes(caplog) == []
+
+
+def test_partial_pooling_notes_what_it_shares(panel, caplog):
+    """Under one shared P, PartialPooling names what it shares, at info level."""
+    with caplog.at_level(logging.INFO, logger="hssm"):
+        hssm.RSSSM(
+            data=panel,
+            model="ddm",
+            K=2,
+            switching_params=["v", "a"],
+            pooling=PartialPooling(params=("v", "a")),
+        )
+    assert _pooling_notes(caplog) == [
+        (
+            logging.INFO,
+            "PartialPooling leaves out z and t, so all participants share them. If "
+            "participants differ in z and t, sharing biases the pooled parameters, "
+            "as Part 9 of the hierarchical RSSSM tutorial shows for t.",
+        )
+    ]
