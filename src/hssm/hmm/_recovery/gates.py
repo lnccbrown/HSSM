@@ -332,7 +332,9 @@ def chain_shift_intervals(
     }
 
 
-def label_flips(a_draws: np.ndarray, prob: float | None = None) -> list[int]:
+def shift_flips_between_chains(
+    a_draws: np.ndarray, prob: float | None = None
+) -> list[int]:
     """Return the people whose chains disagree on the sign of a's shift.
 
     Parameters
@@ -792,7 +794,7 @@ def gate_report(
             draws = person_draws(post, name, true.shape, per_person.get(name))
             shifts[name] = {
                 "chain_intervals": chain_shift_intervals(draws, prob),
-                "flips_between_chains": label_flips(draws, prob),
+                "flips_between_chains": shift_flips_between_chains(draws, prob),
                 "against_truth": flips_against_truth(
                     draws, true[:, 1] - true[:, 0], prob
                 ),
