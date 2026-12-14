@@ -39,13 +39,12 @@ from scipy.special import softmax
 
 from .likelihoods.builder import build_log_emission, person_param_set
 from .likelihoods.forward import forward_filter
-from .rsssm import _is_fixed_scalar
 from .specs import (
     DirichletInitialDistribution,
     NoPooling,
     StationaryInitialDistribution,
 )
-from .utils import log_stationary_distribution
+from .utils import is_fixed_scalar, log_stationary_distribution
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -131,9 +130,9 @@ def _draw_param_value(model: RSSSM, name: str, posterior, chain: int, draw: int)
     K, N = model.K, model.n_participants
 
     # Fixed value supplied directly (scalar or length-K list).
-    is_fixed_scalar = _is_fixed_scalar(spec)
-    is_fixed_vector = isinstance(spec, (list, tuple, np.ndarray))
-    if is_fixed_scalar or is_fixed_vector:
+    fixed_scalar = is_fixed_scalar(spec)
+    fixed_vector = isinstance(spec, (list, tuple, np.ndarray))
+    if fixed_scalar or fixed_vector:
         val = np.asarray(spec, dtype=float)
         if not is_no_pooling:
             return val  # full pooling: scalar or (K,)

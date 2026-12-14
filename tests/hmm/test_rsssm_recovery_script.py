@@ -15,8 +15,17 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from hssm.hmm._recovery import gate_report, simulate_rsssm_population
+from hssm.hmm._recovery import (
+    TARGET_SAMPLING,
+    TARGET_SIZE,
+    RecoveryPopulation,
+    gate_report,
+    judged_nodes,
+    simulate_rsssm_population,
+)
 from scripts import rsssm_recovery as script
+
+from .conftest import draws_around, fit_like
 
 N, T = 10, 20
 
@@ -26,31 +35,33 @@ def truths():
     return {seed: simulate_rsssm_population(seed, N, T)[1] for seed in (1, 2, 3)}
 
 
+def test_script_defaults_are_the_librarys():
+    """The script re-types the library's settings and must keep them.
+
+    Importing ``hssm.hmm._recovery`` starts JAX, which must wait until
+    ``_set_host_devices`` has run, so the script cannot import them at the top.
+    """
+    assert TARGET_SIZE.items() <= script.DATA_SETTINGS.items()
+    assert TARGET_SAMPLING.items() <= script.FIT_SETTINGS.items()
+    assert script._DEFAULT_STAY_LOGIT_SD == RecoveryPopulation().stay_logit_sd
+
+
 def _fit(truth, rng, pooling="none", divergences=0, n_chains=4, n_draws=400):
     values = {"v": truth.v, "a": truth.a, "z": truth.z, "t": truth.t}
     if pooling == "full":
         values = {k: v[0] for k, v in values.items()}
     values["P"] = truth.P[0]
-    data_vars = {}
-    for name, value in values.items():
-        value = np.asarray(value, dtype=float)
-        noise = rng.standard_normal((n_chains, n_draws, *value.shape))
-        dims = ("chain", "draw", *(f"{name}_dim_{i}" for i in range(value.ndim)))
-        data_vars[name] = (dims, value + 0.02 * noise)
-    diverging = np.zeros((n_chains, n_draws), dtype=bool)
-    diverging.flat[:divergences] = True
-    return xr.DataTree.from_dict(
-        {
-            "posterior": xr.Dataset(data_vars),
-            "sample_stats": xr.Dataset({"diverging": (("chain", "draw"), diverging)}),
-        }
-    )
+    draws = {
+        name: draws_around(value, 0.02, rng, n_chains, n_draws)
+        for name, value in values.items()
+    }
+    return fit_like(draws, divergences, n_chains, n_draws)
 
 
 def _write(tmp_path, truth, seed, *, pooling="none", divergences=0, name=None):
     rng = np.random.default_rng(seed)
     fit = _fit(truth, rng, pooling, divergences)
-    group, person = script._nodes(pooling, fit["posterior"].to_dataset())
+    group, person = judged_nodes(pooling, fit["posterior"].to_dataset())
     probs = np.broadcast_to(truth.regimes, (4, N, T)).astype(float)
     report = gate_report(
         fit, truth, group_vars=group, person_vars=person, regime_probs=probs
@@ -175,9 +186,9 @@ def test_lapses_are_fitted_with_rsssm_fixed_mixture():
 def test_pi0_is_judged_at_group_level_when_estimated():
     params = {p: ("n", [0.0]) for p in ("v", "a", "z", "t")}
     post = xr.Dataset({"P": ("x", [0.0]), "pi0": ("y", [0.5]), **params})
-    assert script._nodes("none", post) == (["P", "pi0"], ["v", "a", "z", "t"])
-    assert script._nodes("none", post.drop_vars("pi0"))[0] == ["P"]
-    assert script._nodes("full", post)[1] == []
+    assert judged_nodes("none", post) == (["P", "pi0"], ["v", "a", "z", "t"])
+    assert judged_nodes("none", post.drop_vars("pi0"))[0] == ["P"]
+    assert judged_nodes("full", post)[1] == []
 
 
 def _draws(name, *shape):
@@ -199,15 +210,15 @@ def test_per_person_P_and_its_pi0_are_judged_per_person():
     )
     population = ["switch_logit_mu", "switch_logit_sigma"]
     params = ["v", "a", "z", "t"]
-    assert script._nodes("none", post) == (population, [*params, "P", "pi0"])
-    assert script._nodes("full", post) == (population + params, ["P", "pi0"])
-    assert script._nodes("partial", post, ["v", "a"]) == (
+    assert judged_nodes("none", post) == (population, [*params, "P", "pi0"])
+    assert judged_nodes("full", post) == (population + params, ["P", "pi0"])
+    assert judged_nodes("partial", post, ["v", "a"]) == (
         population + ["z", "t"],
         ["v", "a", "P", "pi0"],
     )
     # A single pi0 (an estimated Dirichlet) stays at the group level.
     one_pi0 = post.assign(pi0=_draws("pi0_one", 2))
-    assert script._nodes("none", one_pi0) == (population + ["pi0"], [*params, "P"])
+    assert judged_nodes("none", one_pi0) == (population + ["pi0"], [*params, "P"])
 
 
 def test_device_count_follows_chains_unless_set(monkeypatch):

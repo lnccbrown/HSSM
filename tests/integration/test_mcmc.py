@@ -190,6 +190,30 @@ def test_default_sampler_resolution(
     assert captured["inference_method"] == expected_sampler
 
 
+def test_nutpie_gets_init_auto(data_ddm, monkeypatch):
+    """`sampler="nutpie"` reaches bambi with `init="auto"` (#957).
+
+    nutpie ignores `init`, and PyMC warns on every call that sets it to anything
+    else; `test_nutpie_sampler` checks the warning by sampling, in the slow suite.
+    """
+    model = hssm.HSSM(data_ddm)
+
+    captured = {}
+
+    def fake_fit(**kwargs):
+        captured.update(kwargs)
+        raise _FitCalled
+
+    monkeypatch.setattr(model.model, "fit", fake_fit)
+
+    with pytest.raises(_FitCalled):
+        model.sample(sampler="nutpie")
+
+    assert captured["inference_method"] == "nutpie"
+    assert captured["init"] == "auto"
+
+
+@pytest.mark.slow
 def test_nutpie_sampler(data_ddm):
     """`sampler="nutpie"` samples on nutpie (the `hssm[nutpie]` extra, #957).
 

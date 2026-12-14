@@ -13,6 +13,7 @@ public API.
 
 from .gates import (
     GATE_THRESHOLDS,
+    POPULATION_NODES,
     balanced_accuracy,
     chain_shift_intervals,
     convergence_report,
@@ -20,13 +21,14 @@ from .gates import (
     flips_against_truth,
     gate_report,
     judge_gates,
-    label_flips,
+    judged_nodes,
     person_draws,
     pooled_recovery_gate,
     posterior_summary,
     recovery_report,
     regime_path_flips,
     seed_verdict,
+    shift_flips_between_chains,
 )
 from .simulator import (
     DDM_DELTA_T,
@@ -51,6 +53,7 @@ __all__ = [
     "GATE_THRESHOLDS",
     "K",
     "LAPSE_UPPER",
+    "POPULATION_NODES",
     "SLOW_TEST_SAMPLING",
     "SLOW_TEST_SIZE",
     "SMALL_GAP_SHARE",
@@ -66,13 +69,14 @@ __all__ = [
     "flips_against_truth",
     "gate_report",
     "judge_gates",
-    "label_flips",
+    "judged_nodes",
     "person_draws",
     "pooled_recovery_gate",
     "posterior_summary",
     "recovery_report",
     "regime_path_flips",
     "seed_verdict",
+    "shift_flips_between_chains",
     "simulate_regime_paths",
     "simulate_rsssm_population",
 ]

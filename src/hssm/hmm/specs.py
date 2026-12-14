@@ -22,6 +22,8 @@ from typing import Any, ClassVar, Literal, Union
 import bambi as bmb
 import numpy as np
 
+from .utils import split_prior
+
 _logger = logging.getLogger("hssm")
 
 # ---------------------------------------------------------------------------
@@ -425,12 +427,7 @@ PoolingSpec = Union[FullPooling, NoPooling, PartialPooling]
 
 def _prior_dict_alpha(spec: dict[str, Any] | bmb.Prior) -> Any:
     """Extract the Dirichlet ``alpha`` from a prior dict / ``bmb.Prior``."""
-    if isinstance(spec, bmb.Prior):
-        name, args = spec.name, spec.args
-    else:
-        spec = dict(spec)
-        name = spec.pop("name", None)
-        args = spec
+    name, args = split_prior(spec)
     if name is not None and name != "Dirichlet":
         raise ValueError(
             f"Only the 'Dirichlet' distribution is supported for simplex/matrix "

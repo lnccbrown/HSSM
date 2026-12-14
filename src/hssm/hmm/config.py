@@ -13,8 +13,6 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
 from ..config import BaseModelConfig
 from .hierarchy import POOLABLE_SUPPORT, population_node_names
 from .ordering import resolve_anchor
@@ -30,24 +28,16 @@ from .specs import (
     TransitionPriorSpec,
     UniformInitialDistribution,
     resolve_initial_distribution,
+    resolve_ordering,
+    resolve_pooling,
+    resolve_transition_prior,
 )
+from .utils import is_fixed_scalar, is_fixed_vector
 
 if TYPE_CHECKING:
     from .._types import LoglikKind
 
 _logger = logging.getLogger("hssm")
-
-
-def _is_fixed_vector(spec: Any) -> bool:
-    """Whether `spec` is a fixed per-regime vector (list/tuple or 1-D ndarray).
-
-    A scalar (shared) and a 0-D ndarray are *not* per-regime — the single
-    predicate keeps the `p_outlier` check, the length-K check, and the
-    degeneracy check agreeing on what counts as per-regime.
-    """
-    return isinstance(spec, (list, tuple)) or (
-        isinstance(spec, np.ndarray) and spec.ndim == 1
-    )
 
 
 @dataclass
@@ -124,12 +114,18 @@ class RSSSMConfig(BaseModelConfig):
         """Validate the regime-switching configuration."""
         if self.K < 2:
             raise ValueError(f"K must be >= 2, got K={self.K}.")
-        # A hand-built config may hold a shorthand such as "stationary".  It is
-        # resolved here, where both construction paths meet, so that a bad value
-        # fails now, not once the data have been checked and padded.
+        # A hand-built config may hold shorthands such as "stationary", "none" or
+        # a sticky dict.  They are resolved here, where both construction paths
+        # meet, so that a bad value fails now, not once the data have been
+        # checked and padded, and so that a string `pooling` is never mistaken
+        # for full pooling by the `isinstance` dispatch in the model builder.
         self.initial_distribution = resolve_initial_distribution(
             self.initial_distribution
         )
+        self.pooling = resolve_pooling(self.pooling)
+        self.ordering = resolve_ordering(self.ordering)
+        if self.transition_prior is not None:
+            self.transition_prior = resolve_transition_prior(self.transition_prior)
         # The emission is always resolved from the SSM model, so it is required —
         # and it is checked first because `list_params` is derived from it.
         if self.model is None:
@@ -156,7 +152,7 @@ class RSSSMConfig(BaseModelConfig):
         # own `list_params`, so its presence always means the RSSSM lapse.)
         if "p_outlier" in self.list_params:
             spec = self.param_specs.get("p_outlier")
-            per_regime = "p_outlier" in self.switching_params or _is_fixed_vector(spec)
+            per_regime = "p_outlier" in self.switching_params or is_fixed_vector(spec)
             if not per_regime:
                 raise NotImplementedError(
                     "RSSSM rejects a global iid `p_outlier`: a single lapse "
@@ -167,9 +163,9 @@ class RSSSMConfig(BaseModelConfig):
                 )
         # The transition prior must be shape-consistent with K (eagerly, so a
         # mismatched concentration matrix is caught here, not at build time).
-        if self.transition_prior is not None and not isinstance(
-            self.transition_prior, LogisticNormalTransitions
-        ):
+        if isinstance(self.transition_prior, LogisticNormalTransitions):
+            self._require_analytical_loglik("LogisticNormalTransitions")
+        elif self.transition_prior is not None:
             self.transition_prior.concentration(self.K)
         # Fixed-per-regime values supplied through param_specs must have length K.
         for name, spec in self.param_specs.items():
@@ -178,7 +174,7 @@ class RSSSMConfig(BaseModelConfig):
                     f"param_specs key {name!r} is not a parameter of the SSM "
                     f"(list_params={self.list_params})."
                 )
-            if _is_fixed_vector(spec) and len(spec) != self.K:
+            if is_fixed_vector(spec) and len(spec) != self.K:
                 raise ValueError(
                     f"Fixed-per-regime value for {name!r} has length {len(spec)}, "
                     f"expected K={self.K}."
@@ -191,7 +187,7 @@ class RSSSMConfig(BaseModelConfig):
         # are no switching_params and no fixed-per-regime vectors.  It is a valid
         # graph (and occasionally useful as a null model), so warn rather than raise.
         has_per_regime = bool(self.switching_params) or any(
-            _is_fixed_vector(spec) for spec in self.param_specs.values()
+            is_fixed_vector(spec) for spec in self.param_specs.values()
         )
         if not has_per_regime:
             _logger.warning(
@@ -203,6 +199,19 @@ class RSSSMConfig(BaseModelConfig):
                 self.K,
             )
 
+    def _require_analytical_loglik(self, feature: str) -> None:
+        """Raise unless the emission is analytical, for a hierarchical ``feature``.
+
+        Partial pooling and per-person transition matrices were fitted with
+        analytical likelihoods only (math doc §10).
+        """
+        if self.loglik_kind != "analytical":
+            raise NotImplementedError(
+                f"{feature} supports analytical likelihoods only, got "
+                f"loglik_kind={self.loglik_kind!r}: approximate (LAN) emissions "
+                "are untested in hierarchical models (math doc §10)."
+            )
+
     def _validate_partial_pooling(self, spec: PartialPooling) -> None:
         """Raise on what partial pooling does not support (design doc §11.2).
 
@@ -210,12 +219,7 @@ class RSSSMConfig(BaseModelConfig):
         unsupported model fails before the data are checked and padded.
         """
         list_params = list(self.list_params or [])
-        if self.loglik_kind != "analytical":
-            raise NotImplementedError(
-                "Partial pooling supports analytical likelihoods only, got "
-                f"loglik_kind={self.loglik_kind!r}: approximate (LAN) emissions "
-                "are untested under nutpie, its default sampler (math doc §6)."
-            )
+        self._require_analytical_loglik("Partial pooling")
         for name in spec.params:
             if name == "p_outlier":
                 raise NotImplementedError(
@@ -242,15 +246,13 @@ class RSSSMConfig(BaseModelConfig):
                     f"{bounds}."
                 )
             value = self.param_specs.get(name)
-            if _is_fixed_vector(value):
+            if is_fixed_vector(value):
                 raise NotImplementedError(
                     f"{name!r} is pooled across participants, so it cannot also be "
                     f"fixed per regime ({value!r}). Drop it from "
                     "PartialPooling.params to fix it."
                 )
-            if isinstance(value, (int, float, np.number)) and not isinstance(
-                value, (bool, np.bool_)
-            ):
+            if is_fixed_scalar(value):
                 raise ValueError(
                     f"{name!r} is pooled across participants, so it cannot also be "
                     f"fixed ({value!r}). Drop it from PartialPooling.params to fix it."
