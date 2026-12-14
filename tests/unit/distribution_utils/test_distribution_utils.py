@@ -975,16 +975,17 @@ def test_make_distribution_for_supported_model_forwards_ndt_edge_shift(
 def test_full_ddm_keeps_likelihood_for_rt_below_t():
     """full_ddm returns hddm_wfpt's own log-likelihood on both sides of t.
 
-    hddm_wfpt reads st as the full width, so it assigns real density to response
-    times in (t - st / 2, t]. A guard that floors every rt <= t replaces that
-    density with LOGP_LB; the t - st / 2 edge that full_ddm's config declares
-    must leave it untouched. The response times run from below t - st to above
-    t, so they cover the band the guard floors, the band hddm_wfpt itself scores
-    as zero density, and the band it does not.
+    st is the half-width of the non-decision-time distribution, so the
+    likelihood assigns real density to response times in (t - st, t]. A guard
+    that floors every rt <= t replaces that density with LOGP_LB; the t - st
+    edge that full_ddm's config declares must leave it untouched. The response
+    times run from below t - st to above t, so they cover the band the guard
+    floors, which hddm_wfpt itself scores as zero density, and the band it does
+    not.
     """
     # v, a, z, t, sz, sv, st. Cast once so that both sides see the same values
     # whichever floatX is in effect.
-    params = pm.pytensorf.floatX([1.0, 1.0, 0.5, 0.4, 0.1, 0.3, 0.3])
+    params = pm.pytensorf.floatX([1.0, 1.0, 0.5, 0.4, 0.05, 0.3, 0.15])
     rt = np.linspace(0.06, 0.46, 21)
     data = pm.pytensorf.floatX(np.column_stack([rt, np.ones_like(rt)]))
 

@@ -309,6 +309,37 @@ class TestThetaReduction:
 
 
 class TestSimulationRouting:
+    def test_full_ddm_uses_the_simulator_its_config_names(self, monkeypatch):
+        """The cartoon simulates full_ddm as `simulate_data` does (#1564)."""
+        import hssm.plotting.model_cartoon as mc
+
+        theta_mean = pd.DataFrame(
+            {"v": [0.5] * 6, "a": 1.2, "z": 0.5, "t": 0.5, "sz": 0.1, "sv": 0.5}
+        ).assign(st=0.2)
+        models: list[str] = []
+        real_simulator = mc.simulator
+
+        def recording(*args, **kw):
+            models.append(kw["model"])
+            return real_simulator(*args, **kw)
+
+        monkeypatch.setattr(mc, "simulator", recording)
+        _, ax = plt.subplots()
+        plot_func_model(
+            model_name="full_ddm",
+            axis=ax,
+            theta_mean=theta_mean,
+            theta_samples=None,
+            data=_observed(),
+            n_reps=2,
+            random_state=0,
+            uncertainty=None,
+            intervals=None,
+        )
+        plt.close("all")
+
+        assert models and set(models) == {"full_ddm_rv"}
+
     def test_obs_conditions_every_simulated_layer(self, monkeypatch):
         import hssm.plotting.model_cartoon as mc
 
