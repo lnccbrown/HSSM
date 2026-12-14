@@ -7,7 +7,6 @@ participant's own posterior means.
 
 from __future__ import annotations
 
-import matplotlib
 import numpy as np
 import pytest
 import xarray as xr
@@ -16,8 +15,6 @@ import hssm
 from hssm.hmm import LogisticNormalTransitions, PartialPooling
 
 from .conftest import make_panel
-
-matplotlib.use("Agg")
 
 pytestmark = pytest.mark.usefixtures("pin_float64")
 
@@ -31,14 +28,6 @@ def panel():
     data = make_panel(N_PEOPLE, T_EACH, seed=3)
     data["participant_id"] += 10
     return data
-
-
-@pytest.fixture(autouse=True)
-def _close_figures():
-    import matplotlib.pyplot as plt
-
-    yield
-    plt.close("all")
 
 
 def _posterior(person, switching=("v",), per_person_P=False, seed=0):
