@@ -52,7 +52,7 @@ cells also need the Graphviz `dot` program on the system path.
 ## Running in Google Colab
 
 `colab/` holds a Jupyter version of every notebook. Its first cell installs
-the releases the paper describes (HSSM 0.6.0, ssm-simulators 0.17.1 and, where
+the releases the paper describes (HSSM 0.7.0, ssm-simulators 0.17.1 and, where
 needed, LANfactory 0.12.0), so nothing has to be set up.
 
 | Notebook | Colab |
@@ -101,13 +101,13 @@ here, and its Colab version is generated again.
 
 ## Reproducing the published version
 
-The paper's listings were run with HSSM 0.6.0,
+The paper's listings were run with HSSM 0.7.0,
 ssm-simulators 0.17.1 and LANfactory 0.12.0. The Colab versions install exactly
 these releases. To do the same locally, install them and the notebook tools
 instead of this checkout, then run the notebooks with plain `python`:
 
 ```bash
-pip install "hssm==0.6.0" "ssm-simulators==0.17.1" "lanfactory==0.12.0" marimo zeus-mcmc graphviz
+pip install "hssm==0.7.0" "ssm-simulators==0.17.1" "lanfactory==0.12.0" marimo zeus-mcmc graphviz
 python paper/01_minimal_workflow.py
 ```
 
