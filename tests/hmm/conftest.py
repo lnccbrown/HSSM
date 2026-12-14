@@ -41,13 +41,24 @@ def _python_vm(request):
     keeps the inner function of the ``scan`` from being compiled to C instead.
 
     A test of the compiled function itself opts back in with
-    :func:`compiled_mode`.  Slow tests keep PyTensor's own mode.
+    :func:`compiled_mode`.  Slow tests keep PyTensor's own mode; a step of one
+    that should stay on the Python VM uses :func:`python_vm`.
     """
     if request.node.get_closest_marker("slow"):
         yield
         return
-    with pytensor.config.change_flags(mode="FAST_COMPILE", cxx=""):
+    with python_vm():
         yield
+
+
+def python_vm():
+    """Return a context manager that runs PyTensor on its Python VM.
+
+    The mode :func:`_python_vm` gives the fast tests, for a step of a slow test
+    that should not pay for a compile, such as a reference that a compiled
+    function is checked against.
+    """
+    return pytensor.config.change_flags(mode="FAST_COMPILE", cxx="")
 
 
 def compiled_mode():
