@@ -1074,7 +1074,8 @@ def make_family(
         Whether the model is choice-only. Choice-only draws have no (rt, response)
         axis, so the family must not add one to the posterior predictive coords.
     obs_dim
-        Number of physical response columns in posterior-predictive draws.
+        Number of observed response columns (including e.g. ``deadline``). With
+        more than one, bambi gives the response a vector dimension.
 
     Returns
     -------

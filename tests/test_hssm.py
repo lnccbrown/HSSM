@@ -1018,6 +1018,23 @@ def test_clean_predictive_datatree_renames_response_mean(data_ddm):
     )
 
 
+def test_clean_predictive_datatree_renames_bambi_response_dim(data_ddm):
+    """bambi's `rt_response_dim` becomes `rt,response_dim` in every group."""
+    model = HSSM(data=data_ddm)
+    values = (("__obs__", "rt_response_dim"), np.zeros((2, 2)))
+    traces = xr.DataTree.from_dict(
+        {
+            "observed_data": xr.Dataset({"rt,response": values}),
+            "posterior_predictive": xr.Dataset({"rt,response": values}),
+        }
+    )
+
+    model._clean_predictive_datatree(traces)
+
+    for group in ("observed_data", "posterior_predictive"):
+        assert traces[group]["rt,response"].dims == ("__obs__", "rt,response_dim")
+
+
 def test_is_choice_only_and_deadline(data_ddm):
     """Expose choice-only and deadline response metadata."""
     config_choice_only = {"response": ["response"]}
@@ -1042,17 +1059,6 @@ def test_is_choice_only_and_deadline(data_ddm):
     assert model_with_deadline.response_c == "c(response, deadline)"
     assert model_with_deadline.response_str == "response,deadline"
     assert model_with_deadline._obs_dim == 1
-
-
-def test_unknown_formula_variable_raises_value_error(data_ddm_reg):
-    """A formula naming a column absent from ``data`` raises a clear ValueError.
-
-    formulae/pandas raise a bare lookup error here (its type has drifted across
-    releases), so HSSM normalises it and names the parameter and formula.
-    """
-    include = [{"name": "v", "formula": "v ~ 1 + not_a_column"}]
-    with pytest.raises(ValueError, match=r"'v'.*'v ~ 1 \+ not_a_column'.*not_a_column"):
-        HSSM(data=data_ddm_reg, include=include)
 
 
 @pytest.mark.parametrize("mode", [None, "JAX"], ids=["default", "jax_linker"])

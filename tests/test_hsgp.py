@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 import hssm
+from tests.helpers import noncentered_rvs
 
 HSGP_TERM = "hsgp(x, m=8, c=2)"
 
@@ -126,15 +127,12 @@ def test_hsgp_mixed_formula_keeps_safe_defaults(hsgp_data):
 def test_hsgp_dict_prior_is_inert_to_noncentering(hsgp_data, recwarn):
     # The parameterization checks iterate prior values expecting bmb.Prior;
     # a dict-valued HSGP prior must fall through their isinstance guards.
-    # The group term must still be non-centered (its *_offset RV exists), and
+    # The group term must still be non-centered (sampled standardized), and
     # no parameterization warning may fire about the HSGP entry.
     model = make_model(
         hsgp_data,
         f"v ~ 1 + (1|participant_id) + {HSGP_TERM}",
         prior={HSGP_TERM: cov_priors()},
     )
-    offset_rvs = [
-        rv.name for rv in model.pymc_model.free_RVs if rv.name.endswith("_offset")
-    ]
-    assert any(name.startswith("v_") for name in offset_rvs)
+    assert "v_1|participant_id" in noncentered_rvs(model.pymc_model)
     assert not any("hsgp" in str(w.message).lower() for w in recwarn.list)

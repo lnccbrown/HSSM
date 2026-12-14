@@ -21,6 +21,7 @@ from hssm.prior import (
     get_default_prior,
     get_hddm_default_prior,
 )
+from tests.helpers import noncentered_rvs
 
 hssm.set_floatX("float32")
 
@@ -384,7 +385,7 @@ class TestPriorIntegration:
         )
 
         names = set(model.pymc_model.named_vars)
-        assert "v_1|participant_id_offset" in names
+        assert "v_1|participant_id" in noncentered_rvs(model.pymc_model)
         assert "v_1|participant_id_mu" not in names
         assert find_disconnected_free_rvs(model.pymc_model) == []
 

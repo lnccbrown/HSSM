@@ -280,7 +280,7 @@ def test_in_sample_prediction_matches_out_of_sample_layout(
     assert list(a.data_vars) == list(b.data_vars)
     assert a["rt,response"].dims == b["rt,response"].dims
     assert a.sizes == b.sizes
-    # HSSM's response dim is the same in every group (bambi calls it `rt_dim`)
+    # HSSM's response dim is the same in every group (bambi calls it `rt_response_dim`)
     assert a["rt,response"].dims[-1] == "rt,response_dim"
     assert ddm_reg_dt["observed_data"]["rt,response"].dims[-1] == "rt,response_dim"
 
@@ -331,16 +331,6 @@ def test_sample_posterior_predictive_rejects_trace_missing_free_rv(
         model.sample_posterior_predictive(
             dt=cav_dt, data=cavanagh_test if data else None, draws=1
         )
-
-
-def test_free_rv_check_allows_omitted_offsets(cav_dt, cavanagh_test):
-    """`omit_offsets=True` traces pass: bambi rebuilds `*_offset` from the term."""
-    model = build_cav_reg_model(cavanagh_test)
-    cav_dt["posterior"] = (
-        cav_dt["posterior"].to_dataset().drop_vars("v_1|participant_id_offset")
-    )
-
-    model._check_posterior_has_free_rvs(cav_dt)
 
 
 @pytest.mark.parametrize("model", ["ddm", "softmax_inv_temperature_2"])
@@ -542,9 +532,12 @@ def _fixed_t_model_with_covariate():
 
 
 def _fixed_t_covariate_posterior():
-    """Two posterior draws of the free parameters of the model with ``v ~ 1 + x``."""
+    """Two posterior draws of the free parameters of the model with ``v ~ 1 + x``.
+
+    bambi centers ``x``, so the free intercept is ``v_Intercept_centered``.
+    """
     values = {
-        "v_Intercept": [0.4, 0.6],
+        "v_Intercept_centered": [0.4, 0.6],
         "v_x": [0.4, 0.6],
         "a": [1.0, 1.2],
         "z": [0.5, 0.5],

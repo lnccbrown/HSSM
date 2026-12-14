@@ -89,7 +89,6 @@ _new_sampler_mapping: dict[str, Literal["pymc", "numpyro", "blackjax"]] = {
 _BAMBI_PREDICTIONS_GROUPS = ("predictions", "predictions_constant_data")
 
 
-
 def _copy_response_config[T: BaseModelConfig | ModelConfig | dict](config: T) -> T:
     """Detach response declarations without copying likelihoods or other payloads."""
     snapshot = copy(config)
@@ -537,7 +536,9 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             self.list_params,
             self.link,
             self._parent,
-            obs_dim=self._obs_dim,
+            # bambi sizes the observed response from this, so count every
+            # response column (e.g. `deadline`), not just the simulated ones.
+            obs_dim=len(self.response),
         )
 
         # Targeted statistical-identifiability warnings for common/group or
@@ -1286,9 +1287,6 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             name
             for name in (rv.name for rv in self.pymc_model.free_RVs)
             if name not in posterior
-            # `omit_offsets=True` drops `{term}_offset`; bambi rebuilds it from
-            # `{term}` and `{term}_sigma`.
-            and not (name.endswith("_offset") and name[: -len("_offset")] in posterior)
         )
         if missing:
             raise ValueError(
@@ -1715,8 +1713,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             Values for the PyMC model's free variables, by name, as listed by
             `{rv.name for rv in model.pymc_model.free_RVs}`: for example
             `v_Intercept`, `v_x`, `v_1|participant_id_sigma`, and
-            `v_1|participant_id` (with `noncentered=False`) or
-            `v_1|participant_id_offset` (with `noncentered=True`). A term with
+            `v_1|participant_id` (on its original scale, also with
+            `noncentered=True`). A term with
             several columns takes one value per column, e.g. `"v_stim": [0.4, -0.1]`
             for the non-reference levels of `stim`, and a group-specific term one
             value per group. Intercepts are on the original scale of the

@@ -271,7 +271,9 @@ def test_postprocessing_preserves_regression_user_initvals(
     )
 
     assert (model._parent == "t") is t_is_parent
-    np.testing.assert_allclose(model.initvals["t_Intercept"], expected, rtol=1e-6)
+    np.testing.assert_allclose(
+        model.initvals["t_Intercept_centered"], expected, rtol=1e-6
+    )
 
 
 @pytest.mark.parametrize(
@@ -304,7 +306,7 @@ def test_regression_intercept_without_user_initval_gets_default(
     )
 
     np.testing.assert_allclose(
-        model.initvals["t_Intercept"],
+        model.initvals["t_Intercept_centered"],
         hssm.defaults.INITVAL_SETTINGS[None]["t_Intercept"],
         rtol=1e-6,
     )
@@ -793,5 +795,5 @@ def test_seeded_hierarchical_sample_reproducible_across_processes():
     outs = [p.communicate(timeout=600) for p in procs]
     for p, (_, err) in zip(procs, outs):
         assert p.returncode == 0, err
-    assert "v_1|subject_offset" in outs[0][0]
+    assert "v_1|subject " in outs[0][0]
     assert outs[0][0] == outs[1][0]

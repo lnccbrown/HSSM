@@ -459,7 +459,7 @@ def test_log_likelihood_passes_jax_mode_to_pymc_compile(monkeypatch):
     assert compile_calls[0][2]["mode"] == "JAX"
 
 
-def test_log_likelihood_indexes_draws_by_position():
+def test_log_likelihood_indexes_draws_by_position(monkeypatch):
     """Chain and draw coordinates need not start at 0 or be contiguous.
 
     A posterior with burn-in dropped or thinned keeps its original coordinate
@@ -470,7 +470,10 @@ def test_log_likelihood_indexes_draws_by_position():
     mu = np.arange(6.0).reshape(2, 3, 1) * np.ones((1, 1, 2))
     family = SimpleNamespace(
         likelihood=SimpleNamespace(dist=pm.Normal, name="Normal"),
-        _make_dist_kwargs_and_coords=lambda model, posterior, **kwargs: (
+    )
+    monkeypatch.setattr(
+        "hssm.utils._make_dist_kwargs_and_coords",
+        lambda family, model, posterior, **kwargs: (
             {"mu": mu, "sigma": np.ones((1, 1, 2))},
             {
                 "chain": pd.Index([2, 3]),
@@ -480,9 +483,7 @@ def test_log_likelihood_indexes_draws_by_position():
         ),
     )
     model = SimpleNamespace(
-        response_component=SimpleNamespace(
-            term=SimpleNamespace(data=y, is_constrained=False)
-        ),
+        response_term=SimpleNamespace(data=y, is_constrained=False),
         family=family,
     )
 

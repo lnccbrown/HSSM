@@ -1427,9 +1427,9 @@ def test_repr():
         repr(v) == "v:\n"
         "    Formula: v ~ 1 + x + y\n"
         "    Priors:\n"
-        "        Intercept ~ Normal(mu: Normal(mu: 0.0, sigma: 1.0), "
-        "sigma: HalfNormal(sigma: 1.0))\n"
+        "        Intercept ~ Normal(mu: Normal(mu: 0, sigma: 1), "
+        "sigma: HalfNormal(sigma: 1))\n"
         "        x: 0.4\n"
-        "        y ~ Normal(mu: 0.0, sigma: 1.0)\n"
+        "        y ~ Normal(mu: 0, sigma: 1)\n"
         "    Link: identity"
     )
