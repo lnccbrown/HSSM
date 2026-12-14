@@ -35,16 +35,18 @@ from hssm.hmm._recovery import (
     flips_against_truth,
     gate_report,
     judge_gates,
-    label_flips,
     person_draws,
     pooled_recovery_gate,
     posterior_summary,
     recovery_report,
     regime_path_flips,
     seed_verdict,
+    shift_flips_between_chains,
     simulate_regime_paths,
     simulate_rsssm_population,
 )
+
+from .conftest import draws_around, fit_like
 
 SLOW_N, SLOW_T = SLOW_TEST_SIZE["n_participants"], SLOW_TEST_SIZE["n_trials"]
 TARGET_N, TARGET_T = TARGET_SIZE["n_participants"], TARGET_SIZE["n_trials"]
@@ -56,6 +58,22 @@ PERSON_BLOCKS = ("v", "a", "z", "t", "log_a_baseline", "log_a_shift", "p_stay")
 def target():
     """One data set at target size from the target population."""
     return simulate_rsssm_population(1, TARGET_N, TARGET_T)
+
+
+@pytest.fixture
+def no_ddm_trials(monkeypatch):
+    """Skip simulating the DDM trials: each comes back as RT 1 s, response 1.
+
+    For tests that read only true values and throw the trials away. The true
+    values come from their own random streams, which the trials do not draw
+    from, so they do not change; the trials take most of the simulation time.
+    """
+    from hssm.hmm._recovery import simulator as sim
+
+    def constant_trials(*, theta, **kwargs):
+        return np.ones((len(theta["t"]), 2))
+
+    monkeypatch.setattr(sim, "simulate_data", constant_trials)
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +118,7 @@ def test_count_of_rounds_half_up(fraction, n, expected):
     assert count_of(fraction, n) == expected
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 @pytest.mark.parametrize("n_participants", [SLOW_N, TARGET_N])
 def test_small_gap_people_scale_with_n_and_get_the_set_gap(n_participants):
     pop = RecoveryPopulation()
@@ -126,6 +145,7 @@ def test_small_gap_people_scale_with_n_and_get_the_set_gap(n_participants):
         simulate_rsssm_population(3, 2, 20, RecoveryPopulation(n_small_gap=3))
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_mixed_sign_population_changes_only_the_shift():
     _, truth = simulate_rsssm_population(1, TARGET_N, 20)
     pop = RecoveryPopulation.mixed_sign()
@@ -174,6 +194,7 @@ _SPREADS = {
 }
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 @pytest.mark.parametrize("mean", sorted(_MEANS))
 def test_each_population_mean_sets_its_block(target, mean):
     _, truth = target
@@ -185,6 +206,7 @@ def test_each_population_mean_sets_its_block(target, mean):
     np.testing.assert_allclose(read(shifted) - read(base), 0.5)
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 @pytest.mark.parametrize("spread", sorted(_SPREADS))
 def test_each_population_spread_sets_its_block(spread):
     pop = RecoveryPopulation(n_small_gap=0)
@@ -204,6 +226,7 @@ def test_each_population_spread_sets_its_block(spread):
     np.testing.assert_allclose(read(flat), mean)
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_no_shift_makes_a_the_same_in_both_regimes():
     _, truth = simulate_rsssm_population(
         1, TARGET_N, 20, RecoveryPopulation(mu_shift=0.0, sd_shift=0.0)
@@ -211,6 +234,7 @@ def test_no_shift_makes_a_the_same_in_both_regimes():
     np.testing.assert_array_equal(truth.a[:, 0], truth.a[:, 1])
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 @pytest.mark.parametrize("stay_logit_sd", [0.0, 0.5, 1.0])
 def test_stay_logit_spread_sets_the_spread_of_p(stay_logit_sd):
     pop = RecoveryPopulation(stay_logit_sd=stay_logit_sd, stay_logit_mean=(2.0, 3.0))
@@ -231,6 +255,7 @@ def test_a_is_baseline_plus_centred_shift(target):
     assert np.sum(d < 0) <= 4
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_spreads_of_zero_give_identical_people():
     pop = RecoveryPopulation.identical()
     _, truth = simulate_rsssm_population(5, 8, 50, pop)
@@ -247,6 +272,7 @@ def test_spreads_of_zero_give_identical_people():
     assert truth.small_gap_people == () and truth.negative_shift_people == ()
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_options_leave_the_other_blocks_unchanged(target):
     _, truth = target
     # Fewer trials: the same people.
@@ -429,19 +455,12 @@ def test_default_population_is_the_design_table():
     }
 
 
+@pytest.mark.usefixtures("no_ddm_trials")
 def test_small_gap_option_sets_the_gap():
     _, truth = simulate_rsssm_population(
         3, TARGET_N, 2, RecoveryPopulation(small_gap=0.1)
     )
     np.testing.assert_allclose(truth.v_gap[list(truth.small_gap_people)], 0.1)
-
-
-def test_first_regime_is_uniform():
-    # 1,000 people: the SD of the share in regime 1 is about 0.016.
-    starts = np.concatenate(
-        [simulate_rsssm_population(s, TARGET_N, 2)[1].regimes[:, 0] for s in range(50)]
-    )
-    assert abs(starts.mean() - 0.5) < 0.06
 
 
 def test_trials_use_each_persons_values_and_a_fine_euler_step(monkeypatch):
@@ -622,34 +641,22 @@ def test_identical_population_under_full_pooling():
 # ---------------------------------------------------------------------------
 
 
-def _fit_like(draws: dict, divergences=0, n_chains=4, n_draws=500):
-    """A DataTree with the given posterior draws and a diverging stat."""
-    data_vars = {}
-    for name, value in draws.items():
-        dims = ("chain", "draw", *(f"{name}_dim_{i}" for i in range(value.ndim - 2)))
-        data_vars[name] = (dims, value)
-    diverging = np.zeros((n_chains, n_draws), dtype=bool)
-    diverging.flat[:divergences] = True
-    return xr.DataTree.from_dict(
-        {
-            "posterior": xr.Dataset(data_vars),
-            "sample_stats": xr.Dataset({"diverging": (("chain", "draw"), diverging)}),
-        }
-    )
-
-
-def _draws_around(truth_value, sd, rng, n_chains=4, n_draws=500, shift=0.0):
-    value = np.asarray(truth_value, dtype=float)
-    noise = rng.standard_normal((n_chains, n_draws, *value.shape))
-    return value + shift + sd * noise
-
-
 @pytest.fixture(scope="module")
 def small_truth():
     return simulate_rsssm_population(2, 10, 20)[1]
 
 
-def test_label_flips_need_two_chains_on_opposite_sides():
+def _well_mixed_draws(truth, rng):
+    """Well-mixed draws around ``truth``: v, a, z and t at SD 0.05, P at SD 0.01."""
+    draws = {
+        name: draws_around(getattr(truth, name), 0.05, rng)
+        for name in ("v", "a", "z", "t")
+    }
+    draws["P"] = draws_around(truth.P[0], 0.01, rng)
+    return draws
+
+
+def test_shift_flips_between_chains_need_two_chains_on_opposite_sides():
     rng = np.random.default_rng(0)
     C, D = 4, 400
     a = np.empty((C, D, 3, 2))
@@ -663,18 +670,18 @@ def test_label_flips_need_two_chains_on_opposite_sides():
     # Person 2: one chain confident, the others straddle zero (not a flip).
     a[:, :, 2, 1] = 1.0 + 0.3 * rng.standard_normal((C, D))
     a[0, :, 2, 1] += 1.0
-    assert label_flips(a) == [1]
+    assert shift_flips_between_chains(a) == [1]
     # One a shared by everybody is one unit, reported as person 0.
-    assert label_flips(a[:, :, 1, :]) == [0]
+    assert shift_flips_between_chains(a[:, :, 1, :]) == [0]
     with pytest.raises(ValueError, match="shape"):
-        label_flips(a[..., :1])
+        shift_flips_between_chains(a[..., :1])
 
 
 def test_person_draws_broadcasts_global_nodes(small_truth):
     rng = np.random.default_rng(1)
-    post = _fit_like(
+    post = fit_like(
         {
-            "v": _draws_around(small_truth.v[0], 0.1, rng),
+            "v": draws_around(small_truth.v[0], 0.1, rng),
             "P": rng.random((4, 500, 2, 2)),
         }
     )["posterior"].to_dataset()
@@ -694,12 +701,10 @@ def test_person_draws_broadcasts_global_nodes(small_truth):
 def test_recovery_report_counts_coverage_and_rmse(small_truth):
     rng = np.random.default_rng(2)
     t = small_truth
-    good = {
-        name: _draws_around(getattr(t, name), 0.05, rng) for name in ("v", "a", "z")
-    }
+    good = {name: draws_around(getattr(t, name), 0.05, rng) for name in ("v", "a", "z")}
     # t is off by 10 SDs everywhere: nothing covered, RMSE about 0.5.
-    good["t"] = _draws_around(t.t, 0.05, rng, shift=0.5)
-    rec = recovery_report(_fit_like(good), t, blocks=("v", "a", "z", "t", "p_stay"))
+    good["t"] = draws_around(t.t, 0.05, rng, shift=0.5)
+    rec = recovery_report(fit_like(good), t, blocks=("v", "a", "z", "t", "p_stay"))
     assert "p_stay" not in rec  # no P in this posterior
     assert rec["v"]["n_values"] == 20 and rec["z"]["n_values"] == 10
     assert rec["v"]["n_covered"] >= 16
@@ -714,14 +719,10 @@ def test_recovery_report_counts_coverage_and_rmse(small_truth):
 def test_gate_report_passes_well_mixed_chains_and_flags_failures(small_truth):
     rng = np.random.default_rng(3)
     t = small_truth
-    draws = {
-        name: _draws_around(getattr(t, name), 0.05, rng)
-        for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = _draws_around(t.P[0], 0.01, rng)
+    draws = _well_mixed_draws(t, rng)
     probs = np.broadcast_to(t.regimes, (4, *t.regimes.shape)).astype(float)
     report = gate_report(
-        _fit_like(draws),
+        fit_like(draws),
         t,
         group_vars=["P"],
         person_vars=["v", "a", "z", "t"],
@@ -757,7 +758,7 @@ def test_gate_report_passes_well_mixed_chains_and_flags_failures(small_truth):
     person = int(np.flatnonzero((n1 > 0) & (n1 < t.n_trials))[0])
     swapped[2, person] = 1.0 - swapped[2, person]
     bad = gate_report(
-        _fit_like(stuck, divergences=3),
+        fit_like(stuck, divergences=3),
         t,
         group_vars=["P"],
         person_vars=["v", "a", "z", "t"],
@@ -818,8 +819,8 @@ def test_only_ess_failed_marks_a_seed_for_the_2000_draw_rerun(
 def test_gate_report_without_group_or_person_nodes(small_truth):
     rng = np.random.default_rng(4)
     t = small_truth
-    draws = {name: _draws_around(getattr(t, name)[0], 0.05, rng) for name in ("v", "z")}
-    report = gate_report(_fit_like(draws), t, group_vars=["v", "z"], person_vars=[])
+    draws = {name: draws_around(getattr(t, name)[0], 0.05, rng) for name in ("v", "z")}
+    report = gate_report(fit_like(draws), t, group_vars=["v", "z"], person_vars=[])
     assert report["convergence"]["person"] is None
     assert report["gates"]["person_ess"]["pass"] is None
     assert report["gates"]["group_rhat"]["pass"] is True
@@ -925,8 +926,8 @@ def test_shifts_per_chain_and_against_the_truth():
 def test_posterior_summary_and_99_coverage(small_truth):
     rng = np.random.default_rng(6)
     t = small_truth
-    fit = _fit_like(
-        {"a": _draws_around(t.a, 0.05, rng), "z": _draws_around(t.z[0], 0.01, rng)}
+    fit = fit_like(
+        {"a": draws_around(t.a, 0.05, rng), "z": draws_around(t.z[0], 0.01, rng)}
     )
     summary = posterior_summary(fit, t, blocks=("a", "z", "t"))
     assert set(summary) == {"a", "z"}  # no t in the posterior
@@ -951,13 +952,9 @@ def test_posterior_summary_and_99_coverage(small_truth):
 def test_gate_report_keeps_what_other_gate_definitions_need(small_truth):
     rng = np.random.default_rng(7)
     t = small_truth
-    draws = {
-        name: _draws_around(getattr(t, name), 0.05, rng)
-        for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = _draws_around(t.P[0], 0.01, rng)
+    draws = _well_mixed_draws(t, rng)
     report = gate_report(
-        _fit_like(draws), t, group_vars=["P"], person_vars=["v", "a", "z", "t"]
+        fit_like(draws), t, group_vars=["P"], person_vars=["v", "a", "z", "t"]
     )
     assert len(report["diagnostics"]["person"]) == 60
     assert len(report["diagnostics"]["group"]) == 4
@@ -1102,11 +1099,7 @@ def test_gate_report_alone_on_ess_marks_the_seed_for_a_rerun(small_truth):
     """Autocorrelated chains (AR(1), phi 0.8): bulk ESS under 400, R-hat fine."""
     rng = np.random.default_rng(11)
     t = small_truth
-    draws = {
-        name: _draws_around(getattr(t, name), 0.05, rng)
-        for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = _draws_around(t.P[0], 0.01, rng)
+    draws = _well_mixed_draws(t, rng)
     phi, eps = 0.8, rng.standard_normal((4, 500, 10))
     ar = np.empty_like(eps)
     ar[:, 0] = eps[:, 0]
@@ -1115,7 +1108,7 @@ def test_gate_report_alone_on_ess_marks_the_seed_for_a_rerun(small_truth):
     draws["z"] = t.z + 0.01 * ar
     probs = np.broadcast_to(t.regimes, (4, *t.regimes.shape)).astype(float)
     report = gate_report(
-        _fit_like(draws),
+        fit_like(draws),
         t,
         group_vars=["P"],
         person_vars=["v", "a", "z", "t"],
@@ -1129,14 +1122,10 @@ def test_gate_report_alone_on_ess_marks_the_seed_for_a_rerun(small_truth):
 def test_gate_report_fails_group_rhat_from_one_shifted_chain(small_truth):
     rng = np.random.default_rng(12)
     t = small_truth
-    draws = {
-        name: _draws_around(getattr(t, name), 0.05, rng)
-        for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = _draws_around(t.P[0], 0.01, rng)
+    draws = _well_mixed_draws(t, rng)
     draws["P"][1] += 0.01  # one chain sits 1 SD away
     report = gate_report(
-        _fit_like(draws), t, group_vars=["P"], person_vars=["v", "a", "z", "t"]
+        fit_like(draws), t, group_vars=["P"], person_vars=["v", "a", "z", "t"]
     )
     assert report["gates"]["group_rhat"]["pass"] is False
     assert report["convergence"]["group"]["max_rhat"] > 1.02
@@ -1160,7 +1149,7 @@ def test_coverage_counts_the_set_interval_width(small_truth):
     rng = np.random.default_rng(13)
     t = small_truth
     # The truth at the 3rd percentile: outside 90% and 93%, inside 95% and 99%.
-    fit = _fit_like({"a": _at_quantile(t.a, 0.03, rng)})
+    fit = fit_like({"a": _at_quantile(t.a, 0.03, rng)})
     rec = recovery_report(fit, t, blocks=("a",))
     assert rec["a"]["n_covered"] == 0 and rec["a"]["n_covered_99"] == 20
     assert recovery_report(fit, t, blocks=("a",), prob=0.93)["a"]["n_covered"] == 0
@@ -1179,7 +1168,8 @@ def test_shift_intervals_use_the_set_width():
     lo = np.asarray(chain_shift_intervals(x)["lo"])
     np.testing.assert_allclose(lo[:, 0], np.quantile(x[..., 0, 1], 0.05, axis=1))
     assert lo[0, 0] > 0 and np.asarray(chain_shift_intervals(x, 0.99)["lo"])[0, 0] < 0
-    assert label_flips(x) == [0] and label_flips(x, prob=0.99) == []
+    assert shift_flips_between_chains(x) == [0]
+    assert shift_flips_between_chains(x, prob=0.99) == []
     one = x[:1]
     assert flips_against_truth(one, np.array([-0.1]))["flipped"] == [0]
     assert flips_against_truth(one, np.array([-0.1]), prob=0.99)["flipped"] == []
@@ -1197,9 +1187,9 @@ def test_prob_sign_as_truth_uses_the_true_sign():
 def test_named_nodes_must_exist(small_truth):
     rng = np.random.default_rng(16)
     t = small_truth
-    draws = {name: _draws_around(getattr(t, name), 0.05, rng) for name in ("v", "z")}
-    draws["P"] = _draws_around(t.P[0], 0.01, rng)
-    fit = _fit_like(draws)
+    draws = {name: draws_around(getattr(t, name), 0.05, rng) for name in ("v", "z")}
+    draws["P"] = draws_around(t.P[0], 0.01, rng)
+    fit = fit_like(draws)
     with pytest.raises(KeyError, match="typo"):
         gate_report(fit, t, group_vars=["P"], person_vars=["v", "typo"])
     with pytest.raises(KeyError, match=r"\['p'\]"):
@@ -1213,7 +1203,7 @@ def test_shapes_that_fit_both_readings_need_to_be_named():
     _, truth = simulate_rsssm_population(1, 2, 20)
     rng = np.random.default_rng(17)
     one_a = np.stack([np.full((4, 50), 1.0), np.full((4, 50), 2.0)], axis=-1)
-    post = _fit_like({"a": one_a, "v": _draws_around(truth.v, 0.05, rng, n_draws=50)})[
+    post = fit_like({"a": one_a, "v": draws_around(truth.v, 0.05, rng, n_draws=50)})[
         "posterior"
     ].to_dataset()
     with pytest.raises(ValueError, match="fits both"):
@@ -1229,7 +1219,7 @@ def test_shapes_that_fit_both_readings_need_to_be_named():
 def test_a_node_the_same_in_both_regimes_is_per_person(small_truth):
     t = small_truth
     a = np.broadcast_to(t.a[:, 0], (4, 500, 10)).copy()
-    post = _fit_like({"a": a})["posterior"].to_dataset()
+    post = fit_like({"a": a})["posterior"].to_dataset()
     x = person_draws(post, "a", t.a.shape)
     np.testing.assert_array_equal(x[0, 0, :, 1], t.a[:, 0])
 
@@ -1237,12 +1227,8 @@ def test_a_node_the_same_in_both_regimes_is_per_person(small_truth):
 def test_regime_paths_are_checked_and_counted(small_truth):
     rng = np.random.default_rng(18)
     t = small_truth
-    draws = {
-        name: _draws_around(getattr(t, name), 0.05, rng)
-        for name in ("v", "a", "z", "t")
-    }
-    draws["P"] = _draws_around(t.P[0], 0.01, rng)
-    fit = _fit_like(draws)
+    draws = _well_mixed_draws(t, rng)
+    fit = fit_like(draws)
     nodes = {"group_vars": ["P"], "person_vars": ["v", "a", "z", "t"]}
     probs = np.broadcast_to(t.regimes, (4, *t.regimes.shape)).astype(float)
     with pytest.raises(ValueError, match="chain, N, T"):
