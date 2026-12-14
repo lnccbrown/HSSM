@@ -101,7 +101,7 @@ def test_repr():
     """Test the __repr__ method."""
     param = SimpleParam(name="test", prior={"name": "Normal", "mu": 0, "sigma": 1})
     param.process_prior()
-    assert repr(param) == "test:\n    Prior: Normal(mu: 0.0, sigma: 1.0)"
+    assert repr(param) == "test:\n    Prior: Normal(mu: 0, sigma: 1)"
     param = SimpleParam(
         name="test", prior={"name": "Normal", "mu": 0, "sigma": 1}, bounds=(0, 1)
     )
@@ -109,7 +109,7 @@ def test_repr():
     print(repr(param))
     assert (
         repr(param) == "test:\n"
-        "    Prior: Normal(mu: 0.0, sigma: 1.0)\n"
+        "    Prior: Normal(mu: 0, sigma: 1)\n"
         "    Explicit bounds: (0, 1)"
     )
     param = SimpleParam(name="test", prior=0.5, bounds=(0, 1))

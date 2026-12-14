@@ -546,8 +546,7 @@ def _(N_SAMPLES, model_hier):
 
 @app.cell
 def _(az, idata_hier, mo):
-    # The non-centered parameterization also stores the standardized offsets
-    # (`..._offset`); show the subject effects themselves instead.
+    # The subject effects themselves, with their population scale.
     hier_vars = [
         "logit1_Intercept",
         "logit1_1|participant_id_sigma",

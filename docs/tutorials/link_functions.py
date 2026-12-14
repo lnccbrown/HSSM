@@ -342,7 +342,7 @@ def _(bmb, identity_model, np, pd, transformed_model):
     def inverse_link_value(link, eta):
         """Map one predictor value back to its parameter scale."""
         _link = bmb.Link(link) if isinstance(link, str) else link
-        return float(np.asarray(_link.linkinv(eta)))
+        return float(np.asarray(_link.inverse_link(eta)))
 
     model_link_table = pd.DataFrame(
         [
@@ -591,8 +591,8 @@ def _(mo):
     \]
 
     Here `x` owns the population effect and `x|participant_id` must have mean
-    zero. It can use Bambi's non-centered `sigma * offset` form because zero is
-    the intended location.
+    zero, so Bambi can sample it non-centered, on a standardized scale around
+    that zero location.
 
     If the common `x` is absent, one group term can instead own the location:
 
@@ -769,8 +769,13 @@ def _(bmb, format_prior, group_location_models, link_name, mo, np, pd):
                     if _prior.noncentered is False
                     else "non-centered zero-mean deviation"
                 ),
-                "direct group RV": _prefix in _free_vars,
-                "offset RV": f"{_prefix}_offset" in _free_vars,
+                "group RV": _prefix in _free_vars,
+                "standardized": getattr(
+                    _model.pymc_model.rvs_to_transforms.get(_model.pymc_model[_prefix]),
+                    "name",
+                    None,
+                )
+                == "locscale",
             }
         )
 
@@ -804,10 +809,9 @@ def _(bmb, format_prior, group_location_models, link_name, mo, np, pd):
     assert _gen_logit_prior.noncentered is False
     assert not isinstance(_matched_prior.args["mu"], bmb.Prior)
     assert np.all(np.asarray(_matched_prior.args["mu"]) == 0.0)
-    assert group_location_prior_table.iloc[:3]["direct group RV"].all()
-    assert not group_location_prior_table.iloc[:3]["offset RV"].any()
-    assert not group_location_prior_table.iloc[3]["direct group RV"]
-    assert group_location_prior_table.iloc[3]["offset RV"]
+    assert group_location_prior_table["group RV"].all()
+    assert not group_location_prior_table.iloc[:3]["standardized"].any()
+    assert group_location_prior_table.iloc[3]["standardized"]
     mo.Html(group_location_prior_table.to_html(index=False, border=0))
     return (group_location_prior_table,)
 
@@ -817,7 +821,7 @@ def _(mo):
     mo.md("""
     The first three rows all have one unmatched group intercept and therefore
     one population-location owner. HSSM sets only those generated priors to
-    `noncentered=False`, retaining a direct group random variable and its
+    `noncentered=False`, sampling the group random variable directly with its
     location hyperprior.
 
     Their links change what that location means:
@@ -882,7 +886,7 @@ def _(mo):
     ### Identity-linked HDDM group location
 
     The direct `a_1|participant_id` node receives its population location and
-    scale from the Gamma hierarchy. No offset node replaces that location.
+    scale from the Gamma hierarchy, and is sampled directly (centered).
     HSSM's likelihood bounds still apply, but finite coefficient bounds are not
     automatically propagated to generic identity-linked group priors. A bound on
     one coefficient would not constrain the complete predictor after other effects
@@ -945,7 +949,7 @@ def _(mo):
     ### Matched non-centered deviation
 
     Common `v_x` owns the population slope. The participant deviation has a
-    scale and offset but no free group mean, which is the faithful non-centered
+    scale and is sampled standardized, with no free group mean: the faithful non-centered
     representation for this matched case.
     """)
     return
@@ -966,16 +970,17 @@ def _(mo):
     ## 5. Built-in links versus custom links
 
     For built-in names such as `"identity"`, `"log"`, and `"logit"`, Bambi
-    already knows all required numerical and symbolic functions. A custom link
-    needs three related callables:
+    already knows both required functions. A custom link needs only one
+    callable, with a second that is optional:
 
-    1. `link`: numerical parameter-to-predictor mapping;
-    2. `linkinv`: numerical predictor-to-parameter mapping, used outside the
-       PyMC graph for operations such as prediction; and
-    3. `linkinv_backend`: the symbolic inverse used to build the PyTensor graph.
+    1. `inverse_link`: the predictor-to-parameter mapping, used both for
+       numerical work and to build the PyTensor graph. It must be compatible
+       with the active backend, currently PyMC.
+    2. `link`: the numerical parameter-to-predictor mapping. Optional, because
+       Bambi does not currently use it.
 
-    This is why NumPy functions are appropriate for the first two roles, while
-    the backend inverse should be written with PyTensor operations.
+    A single inverse serves both roles because NumPy ufuncs such as `np.exp`
+    dispatch to symbolic operations when handed a PyTensor tensor.
     """)
     return
 
@@ -985,14 +990,15 @@ def _(build_silent_model, hssm, model_kwargs, np, pd, pt):
     custom_log_link = hssm.Link(
         "custom_log",
         link=np.log,
-        linkinv=np.exp,
-        linkinv_backend=pt.exp,
+        inverse_link=np.exp,
     )
     _response_values = np.array([0.5, 1.0, 2.0])
     _predictor_values = custom_log_link.link(_response_values)
-    assert np.allclose(custom_log_link.linkinv(_predictor_values), _response_values)
+    assert np.allclose(
+        custom_log_link.inverse_link(_predictor_values), _response_values
+    )
     _symbolic_eta = pt.scalar("tutorial_eta")
-    _symbolic_parameter = custom_log_link.linkinv_backend(_symbolic_eta)
+    _symbolic_parameter = custom_log_link.inverse_link(_symbolic_eta)
     assert _symbolic_parameter.owner is not None
 
     _custom_base_kwargs = {
@@ -1014,19 +1020,14 @@ def _(build_silent_model, hssm, model_kwargs, np, pd, pt):
     custom_link_roles = pd.DataFrame(
         [
             {
+                "argument": "inverse_link=np.exp",
+                "direction": "predictor -> parameter",
+                "execution": "numerical and symbolic; required",
+            },
+            {
                 "argument": "link=np.log",
                 "direction": "parameter -> predictor",
-                "execution": "numerical, outside the PyMC graph",
-            },
-            {
-                "argument": "linkinv=np.exp",
-                "direction": "predictor -> parameter",
-                "execution": "numerical prediction and utilities",
-            },
-            {
-                "argument": "linkinv_backend=pt.exp",
-                "direction": "predictor -> parameter",
-                "execution": "symbolic, inside the PyMC graph",
+                "execution": "numerical; optional, unused by Bambi",
             },
         ]
     )

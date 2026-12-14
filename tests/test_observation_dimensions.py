@@ -268,15 +268,13 @@ def test_predictive_shapes_follow_configured_response_width(obs_dim):
     posterior_values = posterior["posterior_predictive"][response_name]
 
     if obs_dim == 1:
-        assert not hasattr(model.family, "create_extra_pps_coord")
+        assert model.family.RESPONSE_NDIM == 0
         assert prior_values.dims == ("chain", "draw", "__obs__")
         assert posterior_values.dims == ("chain", "draw", "__obs__")
         assert prior_values.shape == (1, 3, len(model.data))
         assert posterior_values.shape == (1, 2, len(model.data))
     else:
-        np.testing.assert_array_equal(
-            model.family.create_extra_pps_coord(), np.arange(obs_dim)
-        )
+        assert model.family.RESPONSE_NDIM == 1
         assert prior_values.dims == ("chain", "draw", "__obs__", response_dim)
         assert posterior_values.dims == (
             "chain",

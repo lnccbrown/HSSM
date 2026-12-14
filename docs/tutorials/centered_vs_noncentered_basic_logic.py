@@ -97,8 +97,8 @@ def _(bmb, hssm, mo):
 
     By the end, you should be able to:
 
-    1. distinguish the mathematical non-centered transformation from Bambi's
-       current shortcut;
+    1. distinguish the mathematical non-centered transformation from the
+       shortcut older Bambi releases used;
     2. recognize a valid zero-mean group deviation in either parameterization;
     3. understand why HSSM rejects an explicit non-centered free group mean; and
     4. choose exactly one owner for each population location.
@@ -139,9 +139,10 @@ def _(mo):
 @app.cell
 def _(mo):
     mo.md(r"""
-    > **The current Bambi boundary**
+    > **The Bambi boundary HSSM guards**
 
-    For a non-centered group term, Bambi currently constructs
+    For a non-centered group term, Bambi releases before its rewrite
+    constructed
 
     $$
     u_g = \sigma z_g,
@@ -149,11 +150,14 @@ def _(mo):
 
     rather than $\mu + \sigma z_g$. This shortcut is faithful when the group
     term is a zero-mean deviation: `mu` is absent or fixed entirely to zero. A
-    free or nonzero `mu` would be dropped.
+    free or nonzero `mu` was dropped. The rewrite implements the full
+    $\mu + \sigma z_g$ as a transform of $u_g$.
 
     HSSM validates explicit group priors before asking Bambi to build the PyMC
-    model. If that shortcut would discard part of the requested prior, HSSM
-    raises a `ValueError` instead of silently changing the model.
+    model. If the shortcut would discard part of the requested prior, HSSM
+    raises a `ValueError` instead of silently changing the model. The guard
+    predates the rewrite and will be removed in a later release
+    ([#1594](https://github.com/lnccbrown/HSSM/issues/1594)).
     """)
     return
 
@@ -346,12 +350,18 @@ def _(
     _noncentered_names = {
         rv.name for rv in matched_noncentered_model.pymc_model.free_RVs
     }
+    # Bambi samples a non-centered term through a `locscale` transform of the
+    # term's own free RV.
+    _standardized = {
+        rv.name
+        for rv, transform in matched_noncentered_model.pymc_model.rvs_to_transforms.items()
+        if getattr(transform, "name", None) == "locscale"
+    }
     assert matched_centered_messages == ()
     assert matched_noncentered_messages == ()
     assert "v_1|participant_id" in _centered_names
-    assert "v_1|participant_id_offset" not in _centered_names
-    assert "v_1|participant_id_offset" in _noncentered_names
-    assert "v_1|participant_id" not in _noncentered_names
+    assert "v_1|participant_id" in _noncentered_names
+    assert _standardized == {"v_1|participant_id"}
     assert "v_1|participant_id_mu" not in _centered_names | _noncentered_names
     assert disconnected_free_rvs(matched_centered_model.pymc_model) == []
     assert disconnected_free_rvs(matched_noncentered_model.pymc_model) == []
@@ -366,8 +376,8 @@ def _(
             },
             {
                 "effective parameterization": "non-centered",
-                "sampled group coordinate": "v_1|participant_id_offset",
-                "group coefficient in graph": "deterministic",
+                "sampled group coordinate": "standardized v_1|participant_id",
+                "group coefficient in graph": "free RV",
                 "disconnected free RVs": "none",
             },
         ]
@@ -409,10 +419,12 @@ def _(matched_noncentered_model, pm):
 @app.cell
 def _(mo):
     mo.md("""
-    In the non-centered graph, Bambi samples a standard-normal `offset` and
-    combines it with `sigma`. The resulting `v_1|participant_id` is a
-    deterministic node. Because the intended group mean is exactly zero, this
-    graph represents the same prior as the centered graph above.
+    The non-centered graph looks the same: `v_1|participant_id` is still a free
+    RV. The difference is in how it is sampled. Bambi attaches a transform, so
+    the sampler works on the standardized value `v_1|participant_id / sigma`
+    and the trace records `v_1|participant_id` on its original scale. Because
+    the intended group mean is exactly zero, this is the same prior as the
+    centered graph above.
     """)
     return
 
@@ -420,7 +432,7 @@ def _(mo):
 @app.cell
 def _(mo):
     mo.md(r"""
-    ## 3. Why HSSM needs a pre-build guard
+    ## 3. Why HSSM has a pre-build guard
 
     To isolate the underlying mechanism, the next example uses Bambi directly
     with a tiny Gaussian response. The requested group prior has a free
@@ -433,9 +445,13 @@ def _(mo):
     )
     ```
 
-    This is a legitimate centered hierarchy. Under Bambi's current
-    non-centered shortcut, however, the `mu` prior is created and then omitted
-    from `offset * sigma`.
+    This is a legitimate centered hierarchy. Bambi releases before its rewrite
+    built a non-centered term as `offset * sigma`: the `mu` prior was created
+    and then omitted, leaving a disconnected node. HSSM added a pre-build guard
+    against that. The rewrite samples the term through a transform that keeps
+    `mu`, so the raw Bambi graph below is fully connected; HSSM's guard is still
+    in place and will be removed in a later release
+    ([#1594](https://github.com/lnccbrown/HSSM/issues/1594)).
     """)
     return
 
@@ -460,13 +476,12 @@ def _(bmb, disconnected_free_rvs, pd, raw_bambi_data):
 
     _free_names = [rv.name for rv in raw_bambi_pymc_model.free_RVs]
     assert "1|participant_id_mu" in _free_names
-    assert "1|participant_id_offset" in _free_names
-    assert raw_bambi_orphans == ["1|participant_id_mu"]
+    assert raw_bambi_orphans == []
 
     raw_bambi_summary = pd.DataFrame(
         {
             "quantity": ["sampled group coordinates", "disconnected free RVs"],
-            "value": [", ".join(_free_names), ", ".join(raw_bambi_orphans)],
+            "value": [", ".join(_free_names), ", ".join(raw_bambi_orphans) or "none"],
         }
     )
     raw_bambi_summary
@@ -483,11 +498,11 @@ def _(pm, raw_bambi_pymc_model):
 @app.cell
 def _(mo):
     mo.md("""
-    > The floating `1|participant_id_mu` node has no path to the observed
-    > response. Sampling it would consume computation without changing the
-    > likelihood. This graph documents the **raw Bambi behavior that HSSM
-    > prevents**; it is not a graph that current HSSM will construct from the
-    > same explicit prior.
+    > `1|participant_id_mu` has a path to the observed response: with the
+    > rewrite, Bambi keeps the population location of a non-centered term.
+    > Before it, this node floated free, consuming computation without changing
+    > the likelihood. HSSM does not yet build this graph from the same explicit
+    > prior; its guard, shown next, still rejects it.
     """)
     return
 
@@ -643,7 +658,6 @@ def _(
     assert "v_Intercept" not in unique_owner_model.pymc_model.named_vars
     assert "v_1|participant_id_mu" in _free_names
     assert "v_1|participant_id" in _free_names
-    assert "v_1|participant_id_offset" not in _free_names
     assert disconnected_free_rvs(unique_owner_model.pymc_model) == []
 
     unique_owner_summary = pd.DataFrame(

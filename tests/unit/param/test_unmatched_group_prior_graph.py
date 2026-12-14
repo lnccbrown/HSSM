@@ -3,12 +3,12 @@
 import bambi as bmb
 import numpy as np
 import pandas as pd
-import pytensor.tensor as pt
 import pytest
 from pytensor.graph.traversal import ancestors
 
 import hssm
 from hssm.param.parameterization_check import find_disconnected_free_rvs
+from tests.helpers import noncentered_rvs
 
 
 def _group_only_data() -> pd.DataFrame:
@@ -197,7 +197,7 @@ def test_generated_group_only_slope_is_connected_centered_term(caplog, noncenter
     assert "v_theta|participant_id" in free_names
     assert "v_theta|participant_id_mu" in free_names
     assert "v_theta|participant_id_sigma" in free_names
-    assert "v_theta|participant_id_offset" not in free_names
+    assert "v_theta|participant_id" not in noncentered_rvs(model.pymc_model)
     assert find_disconnected_free_rvs(model.pymc_model) == []
 
     fallback_messages = [
@@ -224,12 +224,11 @@ def test_matched_and_unmatched_terms_use_different_parameterizations():
     assert unmatched.noncentered is False
 
     free_names = {rv.name for rv in model.pymc_model.free_RVs}
-    assert "v_theta|participant_id_offset" in free_names
-    assert "v_theta|participant_id" not in free_names
+    assert "v_theta|participant_id" in noncentered_rvs(model.pymc_model)
     assert "v_dbs|participant_id" in free_names
     assert "v_dbs|participant_id_mu" in free_names
     assert "v_dbs|participant_id_sigma" in free_names
-    assert "v_dbs|participant_id_offset" not in free_names
+    assert "v_dbs|participant_id" not in noncentered_rvs(model.pymc_model)
     assert find_disconnected_free_rvs(model.pymc_model) == []
 
 
@@ -246,7 +245,7 @@ def test_non_normal_group_only_intercept_builds_centered():
     assert "a_1|participant_id" in free_names
     assert "a_1|participant_id_mu" in free_names
     assert "a_1|participant_id_sigma" in free_names
-    assert "a_1|participant_id_offset" not in free_names
+    assert "a_1|participant_id" not in noncentered_rvs(model.pymc_model)
     assert find_disconnected_free_rvs(model.pymc_model) == []
 
 
@@ -298,7 +297,7 @@ def test_all_hddm_group_only_intercepts_build_with_connected_hyperpriors(
     group_name = f"{parameter}_1|participant_id"
     free_names = {rv.name for rv in model.pymc_model.free_RVs}
     assert group_name in free_names
-    assert f"{group_name}_offset" not in free_names
+    assert group_name not in noncentered_rvs(model.pymc_model)
     for hyperparameter in hyperparameters:
         assert f"{group_name}_{hyperparameter}" in free_names
 
@@ -322,8 +321,7 @@ def test_all_hddm_group_only_intercepts_build_with_connected_hyperpriors(
             hssm.Link(
                 "custom_log",
                 link=np.log,
-                linkinv=np.exp,
-                linkinv_backend=pt.exp,
+                inverse_link=np.exp,
             ),
             id="custom-log",
         ),
@@ -344,7 +342,7 @@ def test_transformed_group_only_intercept_uses_predictor_scale_graph(
     group_name = f"{parameter}_1|participant_id"
     free_names = {rv.name for rv in model.pymc_model.free_RVs}
     assert group_name in free_names
-    assert f"{group_name}_offset" not in free_names
+    assert group_name not in noncentered_rvs(model.pymc_model)
     parameter_ancestors = set(ancestors([model.pymc_model.named_vars[parameter]]))
     assert model.pymc_model.named_vars[group_name] in parameter_ancestors
     assert find_disconnected_free_rvs(model.pymc_model) == []
@@ -378,7 +376,7 @@ def test_explicit_identity_non_normal_group_intercept_reaches_bambi(link):
     assert "a_1|participant_id" in free_names
     assert "a_1|participant_id_mu" in free_names
     assert "a_1|participant_id_sigma" in free_names
-    assert "a_1|participant_id_offset" not in free_names
+    assert "a_1|participant_id" not in noncentered_rvs(model.pymc_model)
     assert find_disconnected_free_rvs(model.pymc_model) == []
 
 
