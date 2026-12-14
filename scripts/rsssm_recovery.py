@@ -42,7 +42,9 @@ JAX's CPU device count is set to ``--chains`` before JAX starts (unless
 the report records the device count and numpyro's chain method, which change
 the draws for a given seed.
 
-Not part of the CI suite: a target-size fit takes about 15-30 min on 4 CPUs.
+Not part of the CI suite: on 4 CPUs a target-size fit of the release model (v,
+a, z and t pooled, a transition matrix per person) takes about 45-50 min
+(Part 7 of ``docs/tutorials/rsssm_sampling_diagnostics.ipynb``).
 The pytest slow tests fit the same population at a small size
 (``tests/hmm/test_rsssm_recovery.py``).
 """
@@ -169,20 +171,18 @@ def _versions() -> dict[str, str]:
     return out
 
 
-def _sampler_info(chains: int, model=None, requested: str | None = None):
+def _sampler_info(chains: int, model, requested: str | None = None):
     """Return the sampler and what decides its draws besides the seed."""
     import jax
 
     devices = jax.local_device_count()
     parallel = chains > 1 and devices >= chains
-    name = requested
-    if model is not None:
-        name = model._resolve_nuts_sampler(requested)
-    shown = name or "numpyro"
+    name = model._resolve_nuts_sampler(requested)
+    shown = name
     if requested is None:
         shown += " (RSSSM.sample default)"
     info: dict[str, Any] = {"nuts_sampler": shown}
-    if (name or "numpyro") == "numpyro":
+    if name == "numpyro":
         info["jax_local_device_count"] = devices
         info["chain_method"] = "parallel" if parallel else "sequential"
     info["jax_enable_x64"] = bool(jax.config.jax_enable_x64)
@@ -267,8 +267,9 @@ def _regime_recovery(probs: np.ndarray, truth, seconds: float) -> dict[str, Any]
 def _loglik_and_loo(model, idata, n_draws: int) -> dict[str, Any]:
     """Run ``compute_log_likelihood`` once, on a thinned posterior, then LOO.
 
-    The per-trial log-likelihood loops over draws in NumPy, so it runs on
-    about ``n_draws`` draws, every ``thin_step``-th draw of each chain.
+    The per-trial log-likelihood is compiled and batched over draws and
+    participants; it runs on about ``n_draws`` draws, every ``thin_step``-th
+    draw of each chain.
     ArviZ judges Pareto k against ``good_k = min(1 - 1/log10(S), 0.7)`` for
     S draws (0.5 at S = 100), which the report keeps with its warning flag.
     """
@@ -680,6 +681,9 @@ def summarize(paths: list[Path], baseline_paths: list[Path] | None = None) -> st
     """
     from hssm.hmm._recovery import GATE_THRESHOLDS, pooled_recovery_gate
 
+    flip_min = GATE_THRESHOLDS["flip_balanced_accuracy_min"]
+    few = GATE_THRESHOLDS["few_trials_per_regime"]
+    interval = 100 * GATE_THRESHOLDS["interval_prob"]
     by_seed = _load_reports(paths, "reports")
     reps = list(by_seed.values())
     person_vars = reps[0]["report"]["person_vars"]
@@ -730,8 +734,9 @@ def summarize(paths: list[Path], baseline_paths: list[Path] | None = None) -> st
                 "group ESS min, bulk / tail",
                 "person ESS min, bulk / tail",
                 "person R-hat max",
+                # The report's key names 1.02 (gates.py), so the label does too.
                 "person values > 1.02",
-                "flips (balanced accuracy < 0.4)",
+                f"flips (balanced accuracy < {flip_min:g})",
                 "per-seed gates",
             ]
         ),
@@ -815,8 +820,8 @@ def summarize(paths: list[Path], baseline_paths: list[Path] | None = None) -> st
     if global_rows:
         lines += [
             "",
-            "Blocks kept global: posterior mean [90% interval] per regime, against "
-            "the truth's mean (SD over people).",
+            f"Blocks kept global: posterior mean [{interval:g}% interval] per regime, "
+            "against the truth's mean (SD over people).",
             "",
             _row(["block", *(f"seed {r['seed']}" for r in reps)]),
             "| --- " * (1 + len(reps)) + "|",
@@ -842,7 +847,7 @@ def summarize(paths: list[Path], baseline_paths: list[Path] | None = None) -> st
                 "seed",
                 "regime path flipped (chain: people)",
                 "not judged (a regime never visited)",
-                "fewer than 10 trials in a regime",
+                f"fewer than {few:g} trials in a regime",
                 "a: chains disagree",
                 "a: sign against the truth",
                 "small-gap people",
@@ -881,6 +886,10 @@ def balanced_accuracy_table(paths: list[Path]) -> str:
 
     Reports without regime paths are left out, with a note.
     """
+    from hssm.hmm._recovery import GATE_THRESHOLDS
+
+    flip_min = GATE_THRESHOLDS["flip_balanced_accuracy_min"]
+    few = GATE_THRESHOLDS["few_trials_per_regime"]
     by_seed = _load_reports(paths, "reports")
     reps = [r for r in by_seed.values() if r["report"].get("regime_paths")]
     skipped = [r["seed"] for r in by_seed.values() if r not in reps]
@@ -904,13 +913,13 @@ def balanced_accuracy_table(paths: list[Path]) -> str:
                     cells.append("–" + mark)
                     continue
                 x = f"{acc[n]:.2f}" + mark
-                cells.append(f"**{x}**" if acc[n] < 0.4 else x)
+                cells.append(f"**{x}**" if acc[n] < flip_min else x)
         lines.append(_row(cells))
     lines += [
         "",
-        "\\* small-gap person; † fewer than 10 simulated trials in a regime; "
-        "–: not judged (a regime never visited); bold: below 0.4 (flipped in that "
-        "chain).",
+        f"\\* small-gap person; † fewer than {few:g} simulated trials in a regime; "
+        f"–: not judged (a regime never visited); bold: below {flip_min:g} (flipped "
+        "in that chain).",
     ]
     if note:
         lines += ["", note]
