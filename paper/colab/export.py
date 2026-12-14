@@ -14,6 +14,12 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 INSTALL = '%pip install -q "hssm==0.7.0" "ssm-simulators==0.17.1" marimo'
+# Colab's own TensorFlow wants an older h5py than HSSM requires (#1592), and pip
+# says so in red after the install. The note goes above the install line.
+NOTE = (
+    "# Colab ships TensorFlow, which these notebooks do not use. pip may report a\n"
+    "# conflict between it and a package installed here (h5py); it can be ignored.\n"
+)
 # Packages only some notebooks need (PyPI names).
 EXTRAS = {"05": "zeus-mcmc", "07": '"lanfactory==0.12.0"', "09": '"lanfactory==0.12.0"'}
 
@@ -33,7 +39,7 @@ for source in sorted(HERE.parent.glob("[0-9]*.py")):
             "execution_count": None,
             "metadata": {},
             "outputs": [],
-            "source": [install],
+            "source": (NOTE + install).splitlines(keepends=True),
         },
     )
     target.write_text(json.dumps(notebook, indent=1) + "\n")
