@@ -273,7 +273,7 @@ def _(mo):
     informed by their own data, which favors the centered form
     (`noncentered=False`). Second, the prior on the drift intercept.
     We set Normal(0, 2) for all models. HSSM's default for this intercept
-    depends on the model (in 0.6.0, Normal(2, 3) for the DDM and
+    depends on the model (in 0.7.0, Normal(2, 3) for the DDM and
     Normal(0, 3) for the angle model), and we compare the models below;
     with one prior for all of them, the comparison does not turn on it.
 
