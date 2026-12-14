@@ -26,22 +26,16 @@ from hssm.hmm.specs import (
 )
 
 from .conftest import (
+    PANEL_PEOPLE,
     eval_at_point,
     hmm_loglik_at,
-    make_panel,
     point_from_values,
 )
 
 pytestmark = pytest.mark.usefixtures("pin_float64")
 
-N_PEOPLE, T_EACH = 3, 25
+N_PEOPLE = PANEL_PEOPLE  # in conftest's `panel`
 P_FIXED = np.array([[0.9, 0.1], [0.2, 0.8]])
-
-
-@pytest.fixture(scope="module")
-def panel():
-    """Three participants of DDM data."""
-    return make_panel(N_PEOPLE, T_EACH, seed=3)
 
 
 def _model(data, K=2, switching=("v", "a"), pooling=None, model="ddm", **kwargs):

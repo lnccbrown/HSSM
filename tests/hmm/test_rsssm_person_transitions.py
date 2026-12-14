@@ -19,22 +19,16 @@ from hssm.hmm.hierarchy import INIT_SPREAD
 from hssm.hmm.specs import NoPooling, resolve_transition_prior
 
 from .conftest import (
+    PANEL_PEOPLE,
     eval_at_point,
     hand_built_posterior,
     hmm_loglik_at,
-    make_panel,
     point_from_values,
 )
 
 pytestmark = pytest.mark.usefixtures("pin_float64")
 
-N_PEOPLE, T_EACH = 3, 25
-
-
-@pytest.fixture(scope="module")
-def panel():
-    """Three participants of DDM data."""
-    return make_panel(N_PEOPLE, T_EACH, seed=3)
+N_PEOPLE = PANEL_PEOPLE  # in conftest's `panel`
 
 
 def _model(data, K=2, pooling="none", transitions=None, switching=("v",), **kwargs):
@@ -215,6 +209,7 @@ def test_stationary_start_per_participant(panel):
     P = eval_at_point(model, model.pymc_model["P"], point)
     pi0 = eval_at_point(model, model.pymc_model["pi0"], point)
     assert pi0.shape == (N_PEOPLE, 3)
+    np.testing.assert_allclose(pi0.sum(axis=-1), 1.0, rtol=1e-14)
     np.testing.assert_allclose(np.einsum("nj,njk->nk", pi0, P), pi0, atol=1e-14)
 
 
@@ -265,3 +260,9 @@ def test_defaults_to_nutpie(panel):
         data=panel, model="ddm", K=2, switching_params=["v"], pooling="none"
     )
     assert global_P._resolve_nuts_sampler(None) == "numpyro"
+
+
+def test_lan_emissions_raise(panel):
+    """Per-person P is untested with LAN emissions, so it raises before any build."""
+    with pytest.raises(NotImplementedError, match="untested in hierarchical models"):
+        _model(panel, loglik_kind="approx_differentiable")
