@@ -10,6 +10,7 @@ from matplotlib.collections import PathCollection
 
 import hssm
 from hssm.plotting.quantile_probability import (
+    DEFAULT_QUANTILES,
     _plot_quantile_probability_1D,
     _plot_quantile_probability_2D,
     plot_quantile_probability,
@@ -112,6 +113,62 @@ def _qp_df_with_wide_predictions():
                 )
             )
     return pd.concat(frames, ignore_index=True)
+
+
+def test_plot_quantile_probability_observed_lines_keep_tied_cells():
+    """Cells that share a proportion stay separate points on the observed lines."""
+    rng = np.random.default_rng(1)
+    # Two conditions with the same accuracy (30 of 40 correct): their correct cells
+    # share x = 0.75 and their error cells share x = 0.25.
+    frames = []
+    for stim, fast in [("LL", 0.4), ("WW", 0.9)]:
+        frames.append(
+            pd.DataFrame(
+                {
+                    "rt": fast + rng.uniform(0, 0.2, 30),
+                    "response": 1.0,
+                    "stim": stim,
+                }
+            )
+        )
+        frames.append(
+            pd.DataFrame(
+                {
+                    "rt": fast + 0.6 + rng.uniform(0, 0.2, 10),
+                    "response": -1.0,
+                    "stim": stim,
+                }
+            )
+        )
+    df = pd.concat(frames, ignore_index=True)
+    model = hssm.HSSM(data=df, model="ddm")
+    fig, ax = plt.subplots()
+
+    plot_quantile_probability(model, cond="stim", data=df, predictive_group=None, ax=ax)
+
+    # Four cells (2 conditions x correct/error) per quantile line, none averaged.
+    # Empty placeholder lines (no data) are ignored.
+    point_counts = {len(line.get_xdata()) for line in ax.lines} - {0}
+    assert point_counts == {4}
+
+    # Each cell sits at its own proportion and its own rt quantile. The error cells
+    # (x = 0.25) come before the correct cells (x = 0.75), each in ascending rt.
+    cells = df.assign(correct=df["response"] > 0).groupby(["stim", "correct"])
+    expected = [
+        sorted(
+            (0.75 if correct else 0.25, float(np.quantile(group["rt"], q)))
+            for (_, correct), group in cells
+        )
+        for q in DEFAULT_QUANTILES
+    ]
+    actual = [
+        [(float(x), float(y)) for x, y in zip(line.get_xdata(), line.get_ydata())]
+        for line in ax.lines
+        if len(line.get_xdata()) == 4
+    ]
+    assert len(actual) == len(DEFAULT_QUANTILES)
+    np.testing.assert_allclose(sorted(actual), sorted(expected), atol=1e-4)
+    plt.close(fig)
 
 
 def test__plot_quantile_probability_1D_default_quantiles():
