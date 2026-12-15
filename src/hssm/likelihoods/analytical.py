@@ -235,7 +235,10 @@ def ftt01w(
     """
     tt = rt / a**2.0
 
-    lambda_rt = compare_k(tt, err)
+    # The choice of series carries no gradient. PyTensor differentiates a
+    # comparison as zeros and `k_small` is NaN for tt > 1 / (8π), which leaves
+    # 0 / NaN in the gradient of a and t unless a rewrite happens to fold it.
+    lambda_rt = compare_k(pytensor.gradient.disconnected_grad(tt), err)
 
     p_fast = ftt01w_fast(tt, w, k_terms)
     p_slow = ftt01w_slow(tt, w, k_terms)

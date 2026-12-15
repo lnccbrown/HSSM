@@ -4,9 +4,11 @@
 tested against `hssm.list_models()` and each model's default configuration, so a
 code change that leaves this catalog stale fails CI.
 
-When `loglik_kind` is omitted, HSSM prefers `analytical`, then
-`approx_differentiable`, then `blackbox` among the kinds configured for that
-model.
+When `loglik_kind` is omitted, HSSM uses the first kind the model's
+configuration lists, which is the first kind in its row below. The built-in
+models list `analytical`, then `approx_differentiable`, then `blackbox`. The
+exception is `full_ddm`, which lists `blackbox` first: its network likelihood
+is chosen with `loglik_kind="approx_differentiable"`.
 
 | Model | Available likelihood kinds | Default | Parameters | Choices |
 | --- | --- | --- | --- | --- |
@@ -14,8 +16,7 @@ model.
 | `ddm_sdv` | `analytical`, `approx_differentiable`, `blackbox` | `analytical` | `v`, `a`, `z`, `t`, `sv` | `-1`, `1` |
 | `ddm_st` | `approx_differentiable` | `approx_differentiable` | `v`, `a`, `z`, `t`, `st` | `-1`, `1` |
 | `ddm_normal_st` | `approx_differentiable` | `approx_differentiable` | `v`, `a`, `z`, `t`, `st` | `-1`, `1` |
-| `full_ddm` | `blackbox` | `blackbox` | `v`, `a`, `z`, `t`, `sz`, `sv`, `st` | `-1`, `1` |
-| `full_ddm_lan` | `approx_differentiable` | `approx_differentiable` | `v`, `a`, `z`, `t`, `sz`, `sv`, `st` | `-1`, `1` |
+| `full_ddm` | `blackbox`, `approx_differentiable` | `blackbox` | `v`, `a`, `z`, `t`, `sz`, `sv`, `st` | `-1`, `1` |
 | `angle` | `approx_differentiable` | `approx_differentiable` | `v`, `a`, `z`, `t`, `theta` | `-1`, `1` |
 | `levy` | `approx_differentiable` | `approx_differentiable` | `v`, `a`, `z`, `alpha`, `t` | `-1`, `1` |
 | `ornstein` | `approx_differentiable` | `approx_differentiable` | `v`, `a`, `z`, `g`, `t` | `-1`, `1` |

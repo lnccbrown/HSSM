@@ -383,3 +383,25 @@ def test_float32_gradient_is_finite_just_above_t(model, p_outlier):
         values = dict(v=1.0, a=2.0, z=0.5, t=rt - gap, sv=0.5)
         grad = dlogp(_value_point(pm_model, values))
         assert np.all(np.isfinite(grad)), f"gap {gap:.2e}: {grad}"
+
+
+@pytest.mark.parametrize("logp", [logp_ddm, logp_ddm_sdv], ids=["ddm", "ddm_sdv"])
+def test_gradient_is_finite_without_graph_rewrites(logp):
+    """The gradient holds no NaN that only a graph rewrite removes.
+
+    `k_small` is NaN for tt > 1 / (8π), and PyTensor differentiates the
+    comparison that picks the series as zeros, which put 0 / NaN into the
+    gradient of a and t. PyTensor up to 3.3 folded it away in optimized modes;
+    3.4 does not, and ADVI stopped with "NaN occurred in optimization" (#1586).
+    """
+    rt = np.array([0.34, 0.6, 1.0, 3.0, 8.0])  # tt on both sides of 1 / (8π)
+    data = np.column_stack([rt, [1, -1, 1, -1, 1]])
+    values = dict(v=0.5, a=1.2, z=0.5, t=0.3)
+    if logp is logp_ddm_sdv:
+        values["sv"] = 0.4
+    params = [pt.scalar(name) for name in values]
+
+    grad = pytensor.grad(logp(data, *params).sum(), params)
+    result = pytensor.function(params, grad, mode="FAST_COMPILE")(*values.values())
+
+    assert np.all(np.isfinite(result)), dict(zip(values, result))
