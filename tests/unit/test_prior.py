@@ -215,14 +215,14 @@ class TestPriorUnit:
                 "sz",
                 (0.0, np.inf),
                 "HalfNormal",
-                {"sigma": 0.5},
+                {"sigma": 0.25},
                 id="sz",
             ),
             pytest.param(
                 "st",
                 (0.0, np.inf),
                 "HalfNormal",
-                {"sigma": 0.3},
+                {"sigma": 0.15},
                 id="st",
             ),
             pytest.param(

@@ -8,6 +8,7 @@ from hssm.config import Config
 from hssm.distribution_utils import dist as dist_module
 from hssm.distribution_utils.dist import LOGP_LB, make_distribution_for_supported_model
 from hssm.likelihoods.analytical import lba4_bounds, logp_lba4
+from hssm.likelihoods.blackbox import logp_full_ddm
 from hssm.modelconfig import get_default_model_config
 from hssm.modelconfig._softmax_inv_temperature_config import (
     softmax_inv_temperature_config,
@@ -162,7 +163,7 @@ def test_get_gamma_drift_angle_config():
 
 
 @pytest.mark.parametrize(
-    "model", ["gamma_drift", "gamma_drift_angle", "angle", "full_ddm_lan"]
+    "model", ["gamma_drift", "gamma_drift_angle", "angle", "full_ddm"]
 )
 def test_config_matches_ssms_registry(model):
     """The declared box must be the box the network was trained on.
@@ -175,13 +176,16 @@ def test_config_matches_ssms_registry(model):
     import ssms
 
     config = get_default_model_config(model)
-    ssms_config = ssms.config.model_config[model]
+    likelihood = config["likelihoods"]["approx_differentiable"]
+    # The ssms model the network was trained on: `rv` where the config names
+    # one (full_ddm names full_ddm_lan), else the model of the same name.
+    ssms_config = ssms.config.model_config[likelihood.get("rv", model)]
 
     assert config["list_params"] == list(ssms_config["params"])
     assert config["choices"] == list(ssms_config["choices"])
 
     lower, upper = ssms_config["param_bounds"]
-    assert config["likelihoods"]["approx_differentiable"]["bounds"] == {
+    assert likelihood["bounds"] == {
         param: (low, high)
         for param, low, high in zip(ssms_config["params"], lower, upper)
     }
@@ -209,6 +213,48 @@ def test_config_from_defaults_resolves_the_deprecated_angle_name(loglik_kind):
         config = Config.from_defaults("angle_extended", loglik_kind)
     assert config.model_name == "angle"
     assert config.loglik == "angle_extended.onnx"
+
+
+def test_list_models_starts_with_the_ddm_family():
+    """`full_ddm` is listed once; a paper prints this head of the list."""
+    assert hssm.list_models()[:6] == (
+        "ddm",
+        "ddm_sdv",
+        "ddm_st",
+        "ddm_normal_st",
+        "full_ddm",
+        "angle",
+    )
+    assert "full_ddm_lan" not in hssm.list_models()
+
+
+def test_full_ddm_lan_is_a_deprecated_name_for_full_ddm():
+    with pytest.warns(FutureWarning, match="'full_ddm_lan' is deprecated"):
+        config = get_default_model_config("full_ddm_lan")
+    assert config == get_default_model_config("full_ddm")
+
+
+def test_full_ddm_default_likelihood_is_blackbox():
+    """Both kinds are configured; without `loglik_kind` the blackbox one is used."""
+    assert Config.from_defaults("full_ddm", None).loglik_kind == "blackbox"
+
+    config = Config.from_defaults("full_ddm", "approx_differentiable")
+    assert config.loglik == "full_ddm_lan.onnx"
+
+
+def test_config_from_defaults_resolves_the_deprecated_full_ddm_lan_name():
+    """The old name stood for the network likelihood, so it selects that kind."""
+    replacement = "model='full_ddm', loglik_kind='approx_differentiable'"
+    with pytest.warns(FutureWarning, match=replacement):
+        config = Config.from_defaults("full_ddm_lan", None)
+    assert config.model_name == "full_ddm"
+    assert config.loglik_kind == "approx_differentiable"
+    assert config.loglik == "full_ddm_lan.onnx"
+
+    # A kind the caller names is kept.
+    with pytest.warns(FutureWarning, match="'full_ddm_lan' is deprecated"):
+        config = Config.from_defaults("full_ddm_lan", "blackbox")
+    assert config.loglik_kind == "blackbox"
 
 
 @pytest.mark.parametrize("model", hssm.list_models())
@@ -304,17 +350,27 @@ def test_softmax_inv_temperature_3_choices():
     }
 
 
-def test_get_full_ddm_lan_config():
-    config = get_default_model_config("full_ddm_lan")
+def test_get_full_ddm_config():
+    config = get_default_model_config("full_ddm")
     assert config["response"] == ["rt", "response"]
     assert config["choices"] == [-1, 1]
     assert config["list_params"] == ["v", "a", "z", "t", "sz", "sv", "st"]
-    assert config["list_params"] == get_default_model_config("full_ddm")["list_params"]
 
-    assert list(config["likelihoods"]) == ["approx_differentiable"]
+    # blackbox comes first: the first kind listed is the default
+    assert list(config["likelihoods"]) == ["blackbox", "approx_differentiable"]
+
+    lk_blackbox = config["likelihoods"]["blackbox"]
+    assert lk_blackbox["loglik"] is logp_full_ddm
+    assert lk_blackbox["bounds"]["sz"] == (0, np.inf)
+    assert lk_blackbox["bounds"]["st"] == (0, np.inf)
+    # cssm.full_ddm_rv reads sz and st as both likelihoods do
+    assert lk_blackbox["rv"] == "full_ddm_rv"
+
     lk = config["likelihoods"]["approx_differentiable"]
     assert lk["loglik"] == "full_ddm_lan.onnx"
     assert lk["backend"] == "jax"
+    # the ssms model the network was trained on
+    assert lk["rv"] == "full_ddm_lan"
 
     # the bounds are the LAN's training box, so they are pinned in full: a
     # widening samples the network outside the region it was trained on
@@ -332,23 +388,18 @@ def test_get_full_ddm_lan_config():
     assert lk["extra_fields"] is None
 
 
-def test_full_ddm_lan_declares_support_edge_at_t_minus_st():
-    """The network's simulator draws ndt as t + U(-st, st), so the edge is t - st.
+@pytest.mark.parametrize("loglik_kind", ["blackbox", "approx_differentiable"])
+def test_full_ddm_declares_support_edge_at_t_minus_st(loglik_kind):
+    """Both likelihoods read st as the half-width, so the edge is t - st.
 
-    full_ddm's blackbox declares scale 0.5 because hddm_wfpt reads st as the
-    full width; this network was trained on the half-width convention.
+    The simulator draws ndt as t + U(-st, st). The network was trained on it,
+    and the blackbox wrapper passes 2 * st to hddm_wfpt, which reads the full
+    width.
     """
-    from hssm.config import Config
-
-    likelihood = get_default_model_config("full_ddm_lan")["likelihoods"][
-        "approx_differentiable"
-    ]
+    likelihood = get_default_model_config("full_ddm")["likelihoods"][loglik_kind]
     assert likelihood["ndt_edge_shift"] == {"param": "st", "scale": 1.0}
-    assert get_default_model_config("full_ddm")["likelihoods"]["blackbox"][
-        "ndt_edge_shift"
-    ] == {"param": "st", "scale": 0.5}
 
-    config = Config.from_defaults("full_ddm_lan", "approx_differentiable")
+    config = Config.from_defaults("full_ddm", loglik_kind)
     assert config.ndt_edge_shift == {"param": "st", "scale": 1.0}
 
 

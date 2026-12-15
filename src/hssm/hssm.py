@@ -32,7 +32,7 @@ from hssm.distribution_utils import (
     make_missing_data_callable,
 )
 from hssm.distribution_utils.onnx_utils.model import load_onnx_model
-from hssm.modelconfig import resolve_model_name
+from hssm.modelconfig import DEPRECATED_MODEL_LOGLIK_KINDS, resolve_model_name
 from hssm.utils import (
     _rearrange_data,
 )
@@ -374,7 +374,10 @@ class HSSM(HSSMBase):
         initval_jitter: float = INITVAL_JITTER_SETTINGS["jitter_epsilon"],
         **kwargs: Any,
     ) -> None:
-        # A deprecated model name is replaced before anything reads it.
+        # A deprecated model name is replaced before anything reads it. One that
+        # stood for a single likelihood of its model also selects that kind.
+        if loglik_kind is None:
+            loglik_kind = DEPRECATED_MODEL_LOGLIK_KINDS.get(model)
         model = resolve_model_name(model)
 
         # ===== save/load serialisation =====
