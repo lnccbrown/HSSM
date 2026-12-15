@@ -386,7 +386,7 @@ def test_config_path_resolves_pooling_ordering_and_transition_shorthands():
 
 @pytest.mark.parametrize(
     ("pooling", "match"),
-    [("partial", "Unknown pooling option"), ("bogus", "Unknown pooling option")],
+    [("partial", "PartialPooling"), ("bogus", "Unknown pooling option")],
 )
 def test_config_path_rejects_bad_pooling_strings(
     small_single_participant, pooling, match

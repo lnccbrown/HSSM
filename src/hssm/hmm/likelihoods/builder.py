@@ -18,7 +18,14 @@ from .emissions import per_regime_emission_logp
 from .forward import forward_log_marginal
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     import numpy as np
+
+#: How the SSM parameters vary across participants: all global (``"full"``),
+#: all per participant (``"none"``), or per participant for the parameters in
+#: ``person_params`` only (``"partial"``).
+PoolingMode = Literal["full", "none", "partial"]
 
 
 def make_hmm_logp_op(
@@ -29,9 +36,10 @@ def make_hmm_logp_op(
     n_participants: int,
     n_trials: int,
     regime_params: set[str],
-    pooling: Literal["full", "none"] = "full",
+    pooling: PoolingMode = "full",
     broadcast_params: bool = False,
     potential_name: str = "hmm_loglik",
+    person_params: Collection[str] = (),
 ) -> Callable[..., pt.TensorVariable]:
     """Build the forward-marginal model-builder closure.
 
@@ -48,13 +56,18 @@ def make_hmm_logp_op(
     regime_params
         Names of parameters carrying a regime axis (switching + fixed-per-regime).
     pooling
-        ``"full"`` (global params) or ``"none"`` (per-participant params).
+        ``"full"`` (global params), ``"none"`` (per-participant params) or
+        ``"partial"`` (per-participant for ``person_params``, global for the
+        rest).
     broadcast_params
         When ``True`` (the LAN ``backend="jax"`` path), each per-regime parameter
         value is broadcast to a per-row ``(M,)`` vector so it lines up with the
         JAX ``vmap`` over data rows.
     potential_name
         Name of the ``pm.Potential`` added to the model.
+    person_params
+        Under ``pooling="partial"``, the parameters whose values carry a leading
+        participant axis: ``(N, K)`` with a regime axis, ``(N,)`` without.
 
     Returns
     -------
@@ -86,6 +99,7 @@ def make_hmm_logp_op(
             regime_params=regime_params,
             pooling=pooling,
             broadcast_params=broadcast_params,
+            person_params=person_params,
         )
         mask_t = pt.as_tensor_variable(mask_np, name="hmm_mask")
         marginal = forward_log_marginal(log_emission, log_P, log_pi0, mask_t)
@@ -102,8 +116,9 @@ def build_log_emission(
     n_participants: int,
     n_trials: int,
     regime_params: set[str],
-    pooling: Literal["full", "none"] = "full",
+    pooling: PoolingMode = "full",
     broadcast_params: bool = False,
+    person_params: Collection[str] = (),
 ) -> pt.TensorVariable:
     """Compose the ``(N, T, K)`` per-trial, per-regime emission log-density.
 
@@ -117,10 +132,7 @@ def build_log_emission(
     parameter name to its tensor (the model RV at sampling time, or a symbolic
     input when compiling the FFBS callable).
     """
-    # Guard the Literal at runtime: the branching below treats anything that is
-    # not "full" as "none", so a typo would silently build the wrong expansion.
-    if pooling not in ("full", "none"):
-        raise ValueError(f"`pooling` must be 'full' or 'none', got {pooling!r}.")
+    person = person_param_set(pooling, param_values, person_params)
     N, T = n_participants, n_trials
     n_rows = N * T
     # `floatX` (not a hard float32 cast): the hard cast truncated genuine
@@ -139,11 +151,11 @@ def build_log_emission(
         params_k: dict[str, pt.TensorVariable] = {}
         for name, val in param_values.items():
             has_regime = name in regime_params
-            if pooling == "full":
-                # switching/fixed-per-regime: (K,) -> scalar val[k];
+            if name not in person:
+                # global: switching/fixed-per-regime (K,) -> scalar val[k];
                 # shared: scalar broadcast.
                 value = val[k] if has_regime else val
-            else:  # "none": per-participant params
+            else:  # per participant
                 # switching: (N, K) -> column (N,); shared: (N,).
                 col = val[:, k] if has_regime else val
                 # Expand each participant's value across its T trials to
@@ -158,3 +170,32 @@ def build_log_emission(
         dist_class, data_flat, regime_param_dicts
     )  # (M, K)
     return emission_flat.reshape((N, T, K))
+
+
+def person_param_set(
+    pooling: PoolingMode, names: Collection[str], person_params: Collection[str] = ()
+) -> frozenset[str]:
+    """Return the parameters among ``names`` that carry a participant axis.
+
+    ``"full"`` gives none and ``"none"`` all; ``"partial"`` gives
+    ``person_params``, which only it takes.
+    """
+    # Guard the Literal at runtime: a typo would otherwise silently build the
+    # wrong expansion.
+    if pooling not in ("full", "none", "partial"):
+        raise ValueError(
+            f"`pooling` must be 'full', 'none' or 'partial', got {pooling!r}."
+        )
+    if pooling != "partial" and person_params:
+        raise ValueError(
+            f"`person_params` applies to pooling='partial' only, got "
+            f"pooling={pooling!r} with person_params={sorted(person_params)}."
+        )
+    if pooling == "full":
+        return frozenset()
+    if pooling == "none":
+        return frozenset(names)
+    unknown = sorted(set(person_params) - set(names))
+    if unknown:
+        raise ValueError(f"`person_params` {unknown} are not among the parameters.")
+    return frozenset(person_params)

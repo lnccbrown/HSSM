@@ -183,7 +183,8 @@ def test_lapses_are_fitted_with_rsssm_fixed_mixture():
 
 
 def test_pi0_is_judged_at_group_level_when_estimated():
-    post = xr.Dataset({"P": ("x", [0.0]), "pi0": ("y", [0.5])})
+    params = {p: ("n", [0.0]) for p in ("v", "a", "z", "t")}
+    post = xr.Dataset({"P": ("x", [0.0]), "pi0": ("y", [0.5]), **params})
     assert script._nodes("none", post) == (["P", "pi0"], ["v", "a", "z", "t"])
     assert script._nodes("none", post.drop_vars("pi0"))[0] == ["P"]
     assert script._nodes("full", post)[1] == []
