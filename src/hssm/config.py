@@ -25,7 +25,11 @@ from ._types import (
 from .defaults import (
     default_model_config,
 )
-from .modelconfig import get_default_model_config, resolve_model_name
+from .modelconfig import (
+    DEPRECATED_MODEL_LOGLIK_KINDS,
+    get_default_model_config,
+    resolve_model_name,
+)
 from .register import register_model
 
 if TYPE_CHECKING:
@@ -211,7 +215,8 @@ class BaseModelConfig(ABC):
 class Config(BaseModelConfig):
     """Config class that stores the configurations for models."""
 
-    rv: RandomVariable | Callable[..., np.ndarray] | None = None
+    # A str names the ssm-simulators model to simulate with; None means model_name.
+    rv: str | RandomVariable | Callable[..., np.ndarray] | None = None
     # Fields with dictionaries are automatically deepcopied
     default_priors: dict[str, ParamSpec] = field(default_factory=dict)
     # Which parameter shifts the lower edge of the response-time support, and by
@@ -240,6 +245,8 @@ class Config(BaseModelConfig):
         loglik_kind
             The kind of the log-likelihood for the model.
         """
+        if loglik_kind is None:
+            loglik_kind = DEPRECATED_MODEL_LOGLIK_KINDS.get(model_name)
         model_name = resolve_model_name(model_name)
         model_name_casted = cast("SupportedModels", model_name)
         if all(
@@ -257,31 +264,26 @@ class Config(BaseModelConfig):
                 raise ValueError(
                     "When using a custom model, please provide a `loglik_kind.`"
                 )
-            # Setting loglik_kind to be the first of analytical or
-            # approx_differentiable
-            for kind in ["analytical", "approx_differentiable", "blackbox"]:
-                model_name = cast("SupportedModels", model_name)
-                default_config = deepcopy(default_model_config[model_name])
-                if kind in default_config["likelihoods"]:
-                    kind = cast("LoglikKind", kind)
-                    loglik_config = default_config["likelihoods"][kind]
-
-                    return Config(
-                        model_name=model_name,
-                        loglik_kind=kind,
-                        response=list(default_config["response"]),
-                        choices=(
-                            tuple(default_config["choices"])
-                            if default_config.get("choices") is not None
-                            else None
-                        ),
-                        response_domains=deepcopy(
-                            default_config.get("response_domains")
-                        ),
-                        list_params=default_config["list_params"],
-                        description=default_config["description"],
-                        **loglik_config,
-                    )
+            # The default is the first kind the model's config lists. The built-in
+            # configs list analytical, approx_differentiable, blackbox in that
+            # order, except full_ddm, whose default is blackbox.
+            model_name = cast("SupportedModels", model_name)
+            default_config = deepcopy(default_model_config[model_name])
+            for kind, loglik_config in default_config["likelihoods"].items():
+                return Config(
+                    model_name=model_name,
+                    loglik_kind=cast("LoglikKind", kind),
+                    response=list(default_config["response"]),
+                    choices=(
+                        tuple(default_config["choices"])
+                        if default_config.get("choices") is not None
+                        else None
+                    ),
+                    response_domains=deepcopy(default_config.get("response_domains")),
+                    list_params=default_config["list_params"],
+                    description=default_config["description"],
+                    **loglik_config,
+                )
 
             raise ValueError(
                 "No default model_config is found. Please provide a `loglik_kind."
