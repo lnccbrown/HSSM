@@ -27,6 +27,9 @@ TUTORIAL_TRUE_PARAMS = {
 TUTORIAL_P = np.array([[0.95, 0.05], [0.10, 0.90]])
 TUTORIAL_PI0 = np.array([0.8, 0.2])
 
+# Participants in the `panel` fixture.
+PANEL_PEOPLE = 3
+
 _log = logging.getLogger(__name__)
 
 # PyTensor's own mode and C++ compiler, read before `_python_vm` overrides them.
@@ -169,6 +172,32 @@ def eval_at_point(model, expr, point):
     return np.asarray(fn(point))
 
 
+def point_from_values(model, values):
+    """Return a value-variable point from constrained values per free RV.
+
+    Each value is mapped through its RV's transform, so that a point can be
+    set in the constrained space (e.g. ``v`` itself for an ordered ``v``, or a
+    row-stochastic ``P`` for a Dirichlet one).
+    """
+    pymc_model = model.pymc_model
+    point = {}
+    for rv in pymc_model.free_RVs:
+        value_var = pymc_model.rvs_to_values[rv]
+        transform = pymc_model.rvs_to_transforms.get(rv)
+        x = np.asarray(values[rv.name], dtype="float64")
+        if transform is not None:
+            x = transform.forward(pt.as_tensor(x), *rv.owner.inputs).eval()
+        point[value_var.name] = np.asarray(x, dtype="float64")
+    return point
+
+
+def hmm_loglik_at(model, values):
+    """Return the ``hmm_loglik`` Potential at constrained values per free RV."""
+    pymc_model = model.pymc_model
+    (potential,) = pymc_model.potentials
+    return float(eval_at_point(model, potential, point_from_values(model, values)))
+
+
 @pytest.fixture(scope="module")
 def tutorial_data():
     """Single-participant K=2 dataset matching the tutorial (500 trials)."""
@@ -208,6 +237,15 @@ def make_panel(n_participants, t_each, seed=0, theta=None):
         sub["participant_id"] = p
         frames.append(sub)
     return pd.concat(frames, ignore_index=True)
+
+
+@pytest.fixture(scope="module")
+def panel():
+    """Three participants of DDM data, 25 trials each.
+
+    A module that needs other participant ids defines its own ``panel``.
+    """
+    return make_panel(PANEL_PEOPLE, 25, seed=3)
 
 
 @contextlib.contextmanager

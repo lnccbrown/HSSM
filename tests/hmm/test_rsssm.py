@@ -21,9 +21,11 @@ from hssm import RSSSM
 from hssm.hmm import (
     AutoOrdering,
     DirichletInitialDistribution,
+    LogisticNormalTransitions,
     NoOrdering,
     NoPooling,
     OrderByParam,
+    PartialPooling,
     RSSSMConfig,
     StickyDirichlet,
 )
@@ -1204,8 +1206,10 @@ def test_build_under_float32(small_single_participant):
 
     `hssm.set_floatX("float32")` makes every RV float32, and PyMC refuses to
     store a float64 start in one ("cannot store a value of dtype float64").
-    Both seeded-vector paths are exercised: the anchor grid (`v`), the
-    per-parameter safe seed (`t`), and the no-pooling `(N, K)` broadcast.
+    Every seeded-vector path is exercised: the anchor grid (`v`), the
+    per-parameter safe seed (`t`), the no-pooling `(N, K)` broadcast, and, under
+    partial pooling with a transition matrix per participant, the spreads of the
+    regime increments and `switch_logit_sigma`.
     """
     import pytensor
 
@@ -1228,6 +1232,16 @@ def test_build_under_float32(small_single_participant):
             participant_col="participant_id",
         )
         assert _logp_finite(m_np)
+        m_pp = RSSSM(
+            data=make_panel(3, 25),
+            model="ddm",
+            K=2,
+            switching_params=["v", "a"],
+            pooling=PartialPooling(params=("v", "a", "z", "t")),
+            transition_prior=LogisticNormalTransitions(),
+            participant_col="participant_id",
+        )
+        assert _logp_finite(m_pp)
     finally:
         hssm.set_floatX(prev_floatx, update_jax=True)
 

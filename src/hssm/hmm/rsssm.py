@@ -35,13 +35,14 @@ from ..modelconfig import get_default_model_config, resolve_model_name
 from ..param.utils import _clamp_default_initval_to_bounds
 from ..plotting import theme
 from .config import RSSSMConfig
-from .hierarchy import PooledBuilder
+from .hierarchy import PooledBuilder, person_log_transition_matrix
 from .likelihoods.builder import PoolingMode, make_hmm_logp_op
 from .likelihoods.emissions import resolve_emission_dist
 from .ordering import resolve_anchor
 from .specs import (
     DirichletInitialDistribution,
     FixedInitialDistribution,
+    LogisticNormalTransitions,
     NoPooling,
     PartialPooling,
     StationaryInitialDistribution,
@@ -52,7 +53,14 @@ from .specs import (
     resolve_pooling,
     resolve_transition_prior,
 )
-from .utils import log_stationary_distribution, pad_and_align_to_T_max
+from .utils import (
+    check_prior_supported,
+    is_fixed_scalar,
+    log_stationary_distribution,
+    make_prior_rv,
+    pad_and_align_to_T_max,
+    split_prior,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -87,19 +95,6 @@ def _bounds_based_prior(bounds: tuple[float, float] | None) -> dict[str, Any]:
     if lo_inf and not hi_inf:  # (-inf, hi]
         return {"name": "Normal", "mu": hi - 1.0, "sigma": 2.0}
     return {"name": "Uniform", "lower": float(lo), "upper": float(hi)}
-
-
-def _is_fixed_scalar(spec: Any) -> bool:
-    """Return whether ``spec`` is a scalar *fixed* value for a parameter.
-
-    ``np.number`` is included so numpy scalars (e.g. ``np.float32(0.8)``, which
-    unlike ``np.float64`` is not a ``float`` subclass) fix the parameter rather
-    than silently falling through to an inferred RV.  Booleans are excluded even
-    though ``bool`` subclasses ``int``.
-    """
-    return isinstance(spec, (int, float, np.number)) and not isinstance(
-        spec, (bool, np.bool_)
-    )
 
 
 def _ascending_initval(
@@ -830,13 +825,13 @@ class RSSSM(HSSMBase):
         with pm.Model() as model:
             # --- transition matrix P (K, K) ---
             tprior = cfg.transition_prior or StickyDirichlet()
-            alpha = (
-                tprior.concentration(K)
-                if hasattr(tprior, "concentration")
-                else StickyDirichlet().concentration(K)
-            )
-            P = pm.Dirichlet("P", a=alpha, shape=(K, K))
-            log_P = pt.log(P)
+            transition_jitter: list[str] = []
+            if isinstance(tprior, LogisticNormalTransitions):
+                # One P per participant, (N, K, K) (math doc §3.3).
+                log_P, transition_jitter = person_log_transition_matrix(tprior, N, K)
+            else:
+                P = pm.Dirichlet("P", a=tprior.concentration(K), shape=(K, K))
+                log_P = pt.log(P)
 
             # --- initial distribution pi0 (K,) ---
             log_pi0 = self._make_log_pi0(cfg.initial_distribution, K, log_P)
@@ -874,7 +869,7 @@ class RSSSM(HSSMBase):
             # population means of v and its gap); the spreads start at 0.1.
             self._jitter_names = (
                 list(pooled_builder.jitter_names) if pooled_builder else []
-            )
+            ) + transition_jitter
 
             # --- L3 builder: emission + forward + Potential ---
             pooling_mode: PoolingMode = (
@@ -939,14 +934,14 @@ class RSSSM(HSSMBase):
         in_switching = name in self.switching_params
         is_anchor = anchor is not None and anchor.name == name
 
-        is_fixed_scalar = _is_fixed_scalar(spec)
-        is_fixed_vector = isinstance(spec, (list, tuple, np.ndarray))
+        fixed_scalar = is_fixed_scalar(spec)
+        fixed_vector = isinstance(spec, (list, tuple, np.ndarray))
 
         # Anything that is not a fixed value or a prior would silently fall
         # through to "inferred with the default prior" — a numpy scalar meant to
         # fix the parameter, or a string, would quietly become an RV.
         if spec is not None and not (
-            is_fixed_scalar or is_fixed_vector or isinstance(spec, (dict, bmb.Prior))
+            fixed_scalar or fixed_vector or isinstance(spec, (dict, bmb.Prior))
         ):
             raise TypeError(
                 f"Unsupported input for {name!r} of type {type(spec).__name__}: "
@@ -958,7 +953,7 @@ class RSSSM(HSSMBase):
         # The three modes are mutually exclusive: a parameter listed in
         # switching_params (inferred per regime) must not also be handed a fixed
         # value — that silently collapses the regime structure.
-        if in_switching and (is_fixed_scalar or is_fixed_vector):
+        if in_switching and (fixed_scalar or fixed_vector):
             raise ValueError(
                 f"{name!r} is in switching_params (inferred per regime) but was "
                 f"also given a fixed value {spec!r}. Pass a prior dict / bmb.Prior "
@@ -969,13 +964,13 @@ class RSSSM(HSSMBase):
         # Fixed value(s) supplied directly.  Under no pooling the emission
         # builder expects per-participant shapes (shared -> (N,), per-regime ->
         # (N, K)), so broadcast the global fixed value across participants.
-        if is_fixed_scalar:
+        if fixed_scalar:
             val = float(spec)  # type: ignore[arg-type]
             self._check_fixed_in_bounds(name, val, bounds)
             if is_no_pooling:
                 return pt.as_tensor_variable(np.full(N, val)), False
             return pt.as_tensor_variable(val), False
-        if is_fixed_vector:
+        if fixed_vector:
             arr = np.asarray(spec, dtype=float)
             if arr.shape != (K,):
                 raise ValueError(
@@ -989,16 +984,8 @@ class RSSSM(HSSMBase):
 
         # Inferred: resolve the prior (explicit dict/Prior, else default).
         prior = spec if isinstance(spec, (dict, bmb.Prior)) else None
-        # Such a prior keeps its distribution in `dist` and leaves `args` empty,
-        # so building from the name alone would silently use that distribution's
-        # defaults.
-        if isinstance(prior, bmb.Prior) and prior.dist is not None:
-            raise NotImplementedError(
-                f"The prior for {name!r} has bounds or a custom `dist`, which "
-                "RSSSM does not support yet. Use a distribution that carries its "
-                'own bounds, for example {"name": "TruncatedNormal", "mu": ..., '
-                '"sigma": ..., "lower": ..., "upper": ...}.'
-            )
+        # Checked before any branch, so no path builds such a prior.
+        check_prior_supported(name, prior)
         if prior is None:
             if name == "p_outlier":
                 # Weakly-informative small-lapse default (mean ~0.06).
@@ -1015,8 +1002,8 @@ class RSSSM(HSSMBase):
         # Shared inferred parameter.
         shape = (N,) if is_no_pooling else None
         return (
-            self._make_dist(
-                prior, name, shape=shape, initval=self._param_initval(name, shape)
+            make_prior_rv(
+                name, prior, shape=shape, initval=self._param_initval(name, shape)
             ),
             False,
         )
@@ -1072,9 +1059,8 @@ class RSSSM(HSSMBase):
         invalid region (``rt < t``) where the gradient is NaN — harmless under
         numpyro's re-init but fatal for the PyMC NUTS sampler.
 
-        Vector starts are cast to ``pytensor.config.floatX``: a float64 array
-        cannot be stored in the float32 random variables that
-        ``hssm.set_floatX("float32")`` creates.
+        Vector starts are float64; :func:`make_prior_rv`, which creates every
+        node that takes one, casts them to ``pytensor.config.floatX``.
         """
         val = INITVAL_SETTINGS.get(None, {}).get(name)
         if val is None:
@@ -1084,7 +1070,7 @@ class RSSSM(HSSMBase):
         val = _clamp_default_initval_to_bounds(float(val), name, self.bounds.get(name))
         if shape is None:
             return float(val)
-        return pm.pytensorf.floatX(np.full(shape, float(val)))
+        return np.full(shape, float(val))
 
     def _make_switching_rv(
         self, name, prior, is_anchor, anchor, is_no_pooling, N, K
@@ -1092,8 +1078,8 @@ class RSSSM(HSSMBase):
         """Create a per-regime switching RV, applying the anchor transform."""
         shape = (N, K) if is_no_pooling else (K,)
         if not is_anchor:
-            return self._make_dist(
-                prior, name, shape=shape, initval=self._param_initval(name, shape)
+            return make_prior_rv(
+                name, prior, shape=shape, initval=self._param_initval(name, shape)
             )
 
         # Anchor: apply the `ordered` transform (ascending).  Seed the grid on
@@ -1107,8 +1093,8 @@ class RSSSM(HSSMBase):
 
         if anchor.direction == "desc":
             return self._make_descending_anchor(name, prior, shape, initval, K)
-        return self._make_dist(
-            prior, name, shape=shape, transform=ordered_transform, initval=initval
+        return make_prior_rv(
+            name, prior, shape=shape, transform=ordered_transform, initval=initval
         )
 
     def _make_descending_anchor(
@@ -1129,15 +1115,13 @@ class RSSSM(HSSMBase):
         ``asc = [0.75, 2.25]`` the anchor started at ``[-0.75, -2.25]``, which
         is both out of support and descending-ordered the wrong way round.
         """
-        dist_name = prior["name"] if isinstance(prior, dict) else prior.name
+        dist_name, prior_args = split_prior(prior)
         if dist_name != "Normal":
             raise NotImplementedError(
                 "Descending ordering is currently supported only for a Normal "
                 f"anchor prior, not {dist_name!r}. Use direction='asc' or "
                 "NoOrdering."
             )
-        prior_args = dict(prior) if isinstance(prior, dict) else dict(prior.args)
-        prior_args.pop("name", None)
         # u = -anchor ~ Normal(-mu, sigma), ordered ascending.
         neg_args = dict(prior_args)
         neg_args["mu"] = -float(prior_args.get("mu", 0.0))
@@ -1149,25 +1133,6 @@ class RSSSM(HSSMBase):
             initval=-np.asarray(asc_initval)[..., ::-1].copy(),
         )
         return pm.Deterministic(name, -u)
-
-    def _make_dist(
-        self, prior, var_name, shape=None, transform=None, initval=None
-    ) -> pt.TensorVariable:
-        """Create a PyMC RV from a prior dict / ``bmb.Prior``."""
-        if isinstance(prior, bmb.Prior):
-            dist_name, args = prior.name, dict(prior.args)
-        else:
-            args = dict(prior)
-            dist_name = args.pop("name")
-        dist_cls = getattr(pm, dist_name)
-        extra: dict[str, Any] = {}
-        if shape is not None:
-            extra["shape"] = shape
-        if transform is not None:
-            extra["transform"] = transform
-        if initval is not None:
-            extra["initval"] = initval
-        return dist_cls(var_name, **args, **extra)
 
     def _ssm_default_priors(self) -> dict[str, Any]:
         """Return the SSM model's default priors for the chosen kind, if any."""
@@ -1227,6 +1192,14 @@ class RSSSM(HSSMBase):
             f"Switching parameters: {', '.join(self.switching_params) or 'none'}",
             f"Shared parameters: {', '.join(shared) or 'none'}",
             f"Pooling: {pooling}",
+            "Transition matrix: "
+            + (
+                "one per participant, logistic-normal"
+                if isinstance(
+                    self.model_config.transition_prior, LogisticNormalTransitions
+                )
+                else "global, Dirichlet rows"
+            ),
             "Initial distribution: "
             + _describe_initial_distribution(
                 self.model_config.initial_distribution, self.K
@@ -1351,15 +1324,21 @@ class RSSSM(HSSMBase):
         return self._inference_obj
 
     def _is_hierarchical(self) -> bool:
-        """Return whether the model pools any parameter across participants."""
-        return isinstance(self.model_config.pooling, PartialPooling)
+        """Return whether the model has a population level across participants.
+
+        That is partial pooling, or a transition matrix per participant.
+        """
+        return isinstance(self.model_config.pooling, PartialPooling) or isinstance(
+            self.model_config.transition_prior, LogisticNormalTransitions
+        )
 
     def _resolve_nuts_sampler(self, requested: NutsSampler | None) -> NutsSampler:
         """Return the NUTS implementation ``sample`` runs.
 
-        ``None`` gives nutpie under partial pooling (raising ``ImportError``
-        when it is missing) and numpyro otherwise.  An explicit sampler other
-        than nutpie under partial pooling runs with a warning.
+        ``None`` gives nutpie for a hierarchical model, under partial pooling
+        or with a transition matrix per participant (raising ``ImportError``
+        when it is missing), and numpyro otherwise.  An explicit sampler other
+        than nutpie for a hierarchical model runs with a warning.
         """
         hierarchical = self._is_hierarchical()
         if requested is None:
@@ -1367,15 +1346,16 @@ class RSSSM(HSSMBase):
                 return "numpyro"
             if importlib.util.find_spec("nutpie") is None:
                 raise ImportError(
-                    "Partial pooling samples with nutpie by default, and nutpie "
-                    "is not installed. Install it with `pip install "
+                    "A hierarchical RSSSM (partial pooling, or a transition "
+                    "matrix per participant) samples with nutpie by default, and "
+                    "nutpie is not installed. Install it with `pip install "
                     "'hssm[nutpie]'`, or pass `nuts_sampler=` explicitly to use "
                     "another sampler."
                 )
             return "nutpie"
         if hierarchical and requested != "nutpie":
             _logger.warning(
-                "Sampling a partially pooled RSSSM with nuts_sampler=%r. Its "
+                "Sampling a hierarchical RSSSM with nuts_sampler=%r. Its "
                 "default is nutpie: in the prototype numpyro stalled on the "
                 "hierarchy's funnels at 20 participants, while nutpie converged "
                 "(design doc, math §6). Check the convergence diagnostics.",

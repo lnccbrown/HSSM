@@ -25,13 +25,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-import bambi as bmb
 import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
+from ..defaults import INITVAL_SETTINGS
+from .utils import make_prior_rv
+
 if TYPE_CHECKING:
-    from .specs import GapDistribution, PartialPooling
+    import bambi as bmb
+
+    from .specs import GapDistribution, LogisticNormalTransitions, PartialPooling
 
 #: Parameters that can be pooled, with their link's support.  A pooled
 #: parameter's bounds must be exactly this support: the link maps the real
@@ -48,10 +52,10 @@ POOLABLE_SUPPORT: dict[str, tuple[float, float]] = {
 #: lesson against a degenerate mode with a runaway spread; math doc §6).
 INIT_SPREAD = 0.1
 
-#: Starting value of each participant's ``t``, as under no pooling (HSSM's
-#: ``INITVAL_SETTINGS``): below every response time, so no trial starts at the
-#: log-density floor.
-INIT_T = 0.025
+#: Starting value of each participant's ``t``: HSSM's default initial value
+#: (``INITVAL_SETTINGS``), as under no pooling. It lies below every response
+#: time, so no trial starts at the log-density floor.
+INIT_T = float(INITVAL_SETTINGS[None]["t"])
 
 _HALF_NORMAL_MEAN = float(np.sqrt(2.0 / np.pi))
 # Gauss-Hermite rule for the population mean of a softplus-normal increment.
@@ -168,23 +172,9 @@ class PooledBuilder:
 
     def _node(self, node: str, default: dict[str, Any], shape=None, initval=None):
         """Create a population node from its (possibly user-set) prior."""
-        prior = self._prior(node, default)
-        if isinstance(prior, bmb.Prior):
-            if prior.dist is not None:
-                raise NotImplementedError(
-                    f"The prior for {node!r} has bounds or a custom `dist`, which "
-                    "RSSSM does not support."
-                )
-            dist_name, args = prior.name, dict(prior.args)
-        else:
-            args = dict(prior)
-            dist_name = args.pop("name")
-        extra: dict[str, Any] = {}
-        if shape is not None:
-            extra["shape"] = shape
-        if initval is not None:
-            extra["initval"] = initval
-        return getattr(pm, dist_name)(node, **args, **extra)
+        return make_prior_rv(
+            node, self._prior(node, default), shape=shape, initval=initval
+        )
 
     def _spread(self, node: str, default: dict[str, Any], shape=None):
         init = INIT_SPREAD if shape is None else np.full(shape, INIT_SPREAD)
@@ -285,3 +275,58 @@ class PooledBuilder:
         c = np.array([-0.5, 0.5])
         log_a = b[:, None] + s * d[:, None] * c[None, :]
         return pm.Deterministic("a", pt.exp(log_a))
+
+
+# ---------------------------------------------------------------------------
+# A transition matrix per participant (math doc §3.3)
+# ---------------------------------------------------------------------------
+
+#: Default priors of the switch logits: centred at log(2 / 20), where the
+#: softmax gives the mean of the default sticky Dirichlet(20, 2) for any K.
+_SWITCH_LOGIT_PRIORS: dict[str, dict[str, Any]] = {
+    "switch_logit_mu": _normal(-2.303, 1.0),
+    "switch_logit_sigma": _half_normal(0.5),
+}
+
+
+def person_log_transition_matrix(
+    spec: LogisticNormalTransitions, n_participants: int, K: int
+) -> tuple[pt.TensorVariable, list[str]]:
+    """Create each participant's log transition matrix, ``(N, K, K)``.
+
+    Row ``j`` of participant ``n``'s matrix is the softmax of switch logits
+    against the stay entry: ``l[n, j, j] = 0`` and, for ``k != j``,
+    ``l[n, j, k] = switch_logit_mu[j, k'] + switch_logit_sigma[j] *
+    eps[n, j, k']`` (non-centred).  Each participant's ``P`` is exposed as the
+    deterministic ``P``.
+
+    Returns
+    -------
+    The log transition matrices and the names of the free variables nutpie
+    should jitter (the offsets).
+    """
+    N = n_participants
+    mu = make_prior_rv(
+        "switch_logit_mu",
+        spec.priors.get("switch_logit_mu", _SWITCH_LOGIT_PRIORS["switch_logit_mu"]),
+        shape=(K, K - 1),
+    )
+    sigma = make_prior_rv(
+        "switch_logit_sigma",
+        spec.priors.get(
+            "switch_logit_sigma", _SWITCH_LOGIT_PRIORS["switch_logit_sigma"]
+        ),
+        shape=(K,),
+        initval=np.full(K, INIT_SPREAD),
+    )
+    eps = pm.Normal("switch_logit_offset", mu=0.0, sigma=1.0, shape=(N, K, K - 1))
+    switch = mu[None, :, :] + sigma[None, :, None] * eps  # (N, K, K - 1)
+    zero = pt.zeros_like(switch[:, 0, :1])  # (N, 1)
+    rows = [
+        pt.concatenate([switch[:, j, :j], zero, switch[:, j, j:]], axis=-1)
+        for j in range(K)
+    ]
+    logits = pt.stack(rows, axis=1)  # (N, K, K), 0 on the diagonal
+    log_P = logits - pt.logsumexp(logits, axis=-1, keepdims=True)
+    pm.Deterministic("P", pt.exp(log_P))
+    return log_P, ["switch_logit_offset"]
