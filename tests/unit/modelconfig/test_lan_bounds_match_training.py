@@ -6,7 +6,9 @@ finite, plausible, wrong density, which the sampler will happily explore. So a
 bound wider than the training box is a correctness bug, and one narrower than
 it silently withholds range the network was validated on.
 
-The source of truth is ssms' `param_bounds` for the same model.
+The source of truth is ssms' `param_bounds` for the model the network was
+trained on: the model of the same name, or the one the likelihood's `rv` names
+(`full_ddm`'s network was trained on ssms' `full_ddm_lan`).
 
 The RT support edge (`ndt_edge_shift`) is held to the same source for a
 different reason. The network does not learn the edge: its labels are a KDE
@@ -55,14 +57,17 @@ def _models_with_lan_bounds():
         except Exception:
             continue
         lik = (cfg.get("likelihoods") or {}).get("approx_differentiable")
-        if lik and lik.get("bounds") and name in ssms.config.model_config:
-            yield name, lik["bounds"]
+        if not lik:
+            continue
+        sim = lik.get("rv") if isinstance(lik.get("rv"), str) else name
+        if lik.get("bounds") and sim in ssms.config.model_config:
+            yield name, sim, lik["bounds"]
 
 
 def test_declared_bounds_match_the_training_box():
     found = set()
-    for name, bounds in _models_with_lan_bounds():
-        mc = ssms.config.model_config[name]
+    for name, sim, bounds in _models_with_lan_bounds():
+        mc = ssms.config.model_config[sim]
         lo, hi = mc["param_bounds"]
         train = dict(zip(mc["params"], zip(map(float, lo), map(float, hi))))
         for param, (declared_lo, declared_hi) in bounds.items():
@@ -102,9 +107,7 @@ def _support_edge_mismatches():
     means the support starts at t).
     The simulator is `rv` when the config declares one (hssm.py resolves it
     the same way), else the model name. Blackbox and analytical likelihoods
-    keep their own convention — hddm_wfpt reads st as the full width, so
-    full_ddm declares scale 0.5 where ssms says 1.0 — and are deliberately
-    left out.
+    define their own edge and are deliberately left out.
     """
     found = []
     for name in get_args(SupportedModels):
@@ -169,7 +172,7 @@ def test_support_edge_guard_sees_drift_on_either_side(monkeypatch):
         assert ("angle", shift, None) in _support_edge_mismatches()
 
     # A declaration on both sides that differs only in scale must also be
-    # reported — that is the full_ddm 0.5-vs-1.0 case, not a missing key.
+    # reported, not only a missing key.
     half = {"param": "st", "scale": 0.5}
 
     def with_half(name):

@@ -53,11 +53,15 @@ for the black-box procedure. Do not apply its dynamic-axis rewrite to an
 ## Defaults and overrides
 
 When `loglik_kind` is omitted for a built-in `hssm.HSSM` model, HSSM selects the
-first available kind in this order:
+first kind the model's configuration lists. The built-in models list their
+kinds in this order:
 
 1. `analytical`;
 2. `approx_differentiable`; and
 3. `blackbox`.
+
+The exception is `full_ddm`, which lists `blackbox` first and so keeps it as
+the default; `loglik_kind="approx_differentiable"` selects its network.
 
 Passing `loglik_kind` requests a specific configured route. Passing `loglik`
 overrides the corresponding default function or artifact. A custom model also
@@ -71,13 +75,13 @@ is the canonical catalog. Exact constructor rules live in the
 
 ## Declaring where the response-time support starts
 
-HSSM floors the log-likelihood of every response time at or below the non-decision time `t`, because a sequential sampling model assigns no density there. Some likelihoods admit responses *below* `t`: the `hddm_wfpt` likelihood behind `full_ddm` reads `st` as the full width of the non-decision-time distribution, so its support starts at `t - st / 2`. Such a likelihood declares where its support starts with an `ndt_edge_shift` entry, `{"param": "<name>", "scale": s}` (the `hssm._types.NDTEdgeShift` `TypedDict`), which moves the floor to `t - s * <name>`. The declaration can be given in three places:
+HSSM floors the log-likelihood of every response time at or below the non-decision time `t`, because a sequential sampling model assigns no density there. Some likelihoods admit responses *below* `t`: the likelihoods of `full_ddm` read `st` as the half-width of the non-decision-time distribution, so their support starts at `t - st`. Such a likelihood declares where its support starts with an `ndt_edge_shift` entry, `{"param": "<name>", "scale": s}` (the `hssm._types.NDTEdgeShift` `TypedDict`), which moves the floor to `t - s * <name>`. The declaration can be given in three places:
 
 - in the likelihood dict of a model registered with `hssm.register_model`, so it ships with the likelihood;
 - as an `"ndt_edge_shift"` field of `model_config` when constructing `hssm.HSSM(...)`, which overrides the registered declaration;
 - as the `ndt_edge_shift=` keyword of `make_distribution` when building a `pm.Distribution` directly (see [Use the low-level API with PyMC](https://lnccbrown.github.io/HSSM/tutorials/pymc/)).
 
-`full_ddm` declares `{"param": "st", "scale": 0.5}`. A likelihood without the key keeps the floor at `t`, and a model without `t` in its `list_params` has no floor at all. For a network trained on `ssm-simulators` output, the declaration must match the simulator's: the network does not learn the edge, its training labels merely smooth across it, and the floor is what restores the model's zero density below the edge. For example, a registered model whose non-decision time varies uniformly between `t - st` and `t + st` declares the edge at `t - st`:
+`full_ddm` declares `{"param": "st", "scale": 1.0}`. A likelihood without the key keeps the floor at `t`, and a model without `t` in its `list_params` has no floor at all. For a network trained on `ssm-simulators` output, the declaration must match the simulator's: the network does not learn the edge, its training labels merely smooth across it, and the floor is what restores the model's zero density below the edge. For example, a registered model whose non-decision time varies uniformly between `t - st` and `t + st` declares the edge at `t - st`:
 
 ```python
 hssm.register_model(

@@ -374,8 +374,10 @@ HDDM_MU: dict[Any, Any] = {
     "z": {"dist": "Beta", "alpha": 10, "beta": 10},
     "t": {"dist": "Gamma", "mu": 0.2, "sigma": 0.2},
     "sv": {"dist": "HalfNormal", "sigma": 2.0},
-    "st": {"dist": "HalfNormal", "sigma": 0.3},
-    "sz": {"dist": "HalfNormal", "sigma": 0.5},
+    # Half of the scales used up to 0.6.0 (0.3 and 0.5), which were priors on
+    # the full widths: full_ddm reads st and sz as half-widths.
+    "st": {"dist": "HalfNormal", "sigma": 0.15},
+    "sz": {"dist": "HalfNormal", "sigma": 0.25},
     "p_outlier": {"dist": "Beta", "alpha": 5, "beta": 100},
 }
 
