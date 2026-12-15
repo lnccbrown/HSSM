@@ -707,15 +707,36 @@ def test_blackbox_loglik_kind_rejected(tiny_df):
         )
 
 
-def test_blackbox_only_model_rejected(tiny_df):
-    """`full_ddm` has only a blackbox likelihood, so it cannot be an emission.
+def test_blackbox_only_model_rejected():
+    """A model with only a blackbox likelihood cannot be an emission.
 
     It used to build fine and produce a finite logp; the failure surfaced only
     at `sample()` as `NotImplementedError: pullback not implemented for
-    BlackBoxOp`.
+    BlackBoxOp`. No built-in model is blackbox-only since `full_ddm` gained its
+    network likelihood, so the kind resolution is called with such a model's
+    likelihoods directly.
     """
     with pytest.raises(NotImplementedError, match="no differentiable likelihood"):
-        RSSSM(data=tiny_df, model="full_ddm", K=2, switching_params=["v"])
+        RSSSM._resolve_loglik_kind("blackbox_only", None, {"blackbox": {}})
+
+
+def test_full_ddm_emission_uses_its_network(tiny_df):
+    """`full_ddm` is an emission through its network likelihood (#1564).
+
+    Its default kind, blackbox, has no gradient, so RSSSM takes the model's
+    differentiable kind.
+    """
+    model = RSSSM(data=tiny_df, model="full_ddm", K=2, switching_params=["v"])
+    assert model.loglik_kind == "approx_differentiable"
+
+
+def test_deprecated_model_name_builds_the_current_model(tiny_df):
+    """A deprecated model name builds the model it stands for, as in `hssm.HSSM`."""
+    with pytest.warns(FutureWarning, match="'full_ddm_lan' is deprecated"):
+        model = RSSSM(data=tiny_df, model="full_ddm_lan", K=2, switching_params=["v"])
+
+    assert model.model_name == "rsssm_full_ddm"
+    assert model.loglik_kind == "approx_differentiable"
 
 
 def test_model_as_config_loglik_kind_validated_against_registry(tiny_df):

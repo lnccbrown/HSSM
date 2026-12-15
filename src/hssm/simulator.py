@@ -7,6 +7,8 @@ from ssms.basic_simulators.simulator import simulator
 from ssms.config import get_model_registry
 from ssms.hssm_support import decorate_atomic_simulator
 
+from .modelconfig import get_default_model_config, list_models
+
 
 @decorate_atomic_simulator("circular_diffusion", choices=[], obs_dim=2)
 def _sample_circular_diffusion(theta, random_state, n_replicas):
@@ -14,6 +16,22 @@ def _sample_circular_diffusion(theta, random_state, n_replicas):
     from ssms.basic_simulators.circular_diffusion import sample_circular_diffusion
 
     return sample_circular_diffusion(theta, random_state, n_replicas)
+
+
+def ssms_model_name(model: str) -> str:
+    """Return the name of the `ssm_simulators` model that simulates `model`.
+
+    A built-in HSSM model can name the simulator that reads the parameters as its
+    likelihood does (`rv` in the config of its default likelihood), where that
+    is not the `ssm_simulators` model of the same name: `full_ddm` names
+    `full_ddm_rv`. Any other name is returned unchanged.
+    """
+    if model in list_models():
+        likelihoods = get_default_model_config(model)["likelihoods"]
+        rv = next(iter(likelihoods.values())).get("rv")
+        if isinstance(rv, str):
+            return rv
+    return model
 
 
 def simulate_data(
@@ -31,7 +49,10 @@ def simulate_data(
     model
         A model name that must be known to `ssm_simulators`: one of its built-in
         models or a model registered with `ssms.config.register_model_config`.
-        `ssms.config.get_model_registry().list_models()` lists them.
+        `ssms.config.get_model_registry().list_models()` lists them. A built-in
+        HSSM model whose config names another simulator is simulated with that
+        one: `full_ddm` with `ssm_simulators`' `full_ddm_rv`, which reads `sz` and
+        `st` as the likelihoods of `full_ddm` do.
     theta
         Parameters of the process. Can be supplied as dictionary with parameter names as
         key and np.array or float as values. Can also be supplied as a list or 1D-array,
@@ -57,6 +78,8 @@ def simulate_data(
     np.ndarray | pd.DataFrame
         An array or DataFrame with simulated data.
     """
+    model = ssms_model_name(model)
+
     # The registry, not the `ssms.config.model_config` snapshot taken at import,
     # also knows models registered with `register_model_config`.
     registry = get_model_registry()
