@@ -75,17 +75,30 @@ def _hmm_loglik(model, values):
     return float(eval_at_point(model, potential, _point(model, values)))
 
 
-def _pooled_values(model, *, v_mu, v_gap, v_offset=None, gap_offset=None, **rest):
-    """Constrained values of a pooled-v model with the gap given as a gap."""
+def _pooled_values(
+    model, *, v_mu, v_gap, v_offset=None, gap_offset=None, gap="lognormal", **rest
+):
+    """Constrained values of a pooled-v model with the gap given as a gap.
+
+    With the default zero offsets, every participant has the gap ``v_gap``
+    under each gap distribution (``|eps| = 1`` for the half-normal one).
+    """
     N, K = model.n_participants, model.K
     values = {
         "v_mu": v_mu,
         "v_sigma": 0.5,
         "v_offset": np.zeros(N) if v_offset is None else v_offset,
-        "v_gap_mu": np.log(np.full(K - 1, v_gap)),
         "v_gap_sigma": np.full(K - 1, 0.3),
         "v_gap_offset": (np.zeros((N, K - 1)) if gap_offset is None else gap_offset),
     }
+    if gap == "lognormal":
+        values["v_gap_mu"] = np.log(np.full(K - 1, v_gap))
+    elif gap == "softplus":
+        values["v_gap_mu"] = np.log(np.expm1(np.full(K - 1, v_gap)))
+    else:
+        values["v_gap_sigma"] = np.full(K - 1, v_gap)
+        if gap_offset is None:
+            values["v_gap_offset"] = np.ones((N, K - 1))
     values.update(rest)
     return values
 
@@ -458,10 +471,9 @@ def test_fixed_p_outlier_vector_is_allowed(panel):
 # ---------------------------------------------------------------------------
 
 
-def _pooled_va(data, **kwargs):
-    return _model(
-        data, switching=("v",), pooling=PartialPooling(params=("v", "a")), **kwargs
-    )
+def _pooled_va(data, gap="lognormal", **kwargs):
+    pooling = PartialPooling(params=("v", "a"), gap=gap)
+    return _model(data, switching=("v",), pooling=pooling, **kwargs)
 
 
 def test_pooled_a_nodes_shapes_and_support(panel):
@@ -529,7 +541,120 @@ def test_pooled_a_posthoc_matches_no_pooling(panel):
     np.testing.assert_allclose(got, want, rtol=1e-12)
 
 
-def test_pooled_and_switching_a_is_not_yet_supported(panel):
-    """`a` both switching and pooled raises until switching a is added."""
-    with pytest.raises(NotImplementedError, match="both switching and pooled"):
-        _model(panel, pooling=PartialPooling(params=("v", "a")))
+# ---------------------------------------------------------------------------
+# Switching a under pooling: a baseline plus a same-sign shift (PR 5)
+# ---------------------------------------------------------------------------
+
+
+def _switching_a(data, gap="lognormal", direction="asc", **kwargs):
+    pooling = PartialPooling(params=("v", "a"), gap=gap, shift_direction=direction)
+    return _model(data, switching=("v", "a"), pooling=pooling, **kwargs)
+
+
+def _shift_values(gap, log_magnitude):
+    """Values of a's shift nodes giving every participant one magnitude."""
+    if gap == "halfnormal":  # d = sigma * |eps|, with |eps| = 1
+        return {"a_shift_sigma": np.exp(log_magnitude), "a_shift_offset": np.ones(3)}
+    if gap == "softplus":  # softplus(x) = m  <=>  x = log(expm1(m))
+        mu = np.log(np.expm1(np.exp(log_magnitude)))
+        return {"a_shift_mu": mu, "a_shift_sigma": 0.3, "a_shift_offset": np.zeros(3)}
+    return {
+        "a_shift_mu": log_magnitude,
+        "a_shift_sigma": 0.3,
+        "a_shift_offset": np.zeros(3),
+    }
+
+
+@pytest.mark.parametrize("gap", ["lognormal", "halfnormal", "softplus"])
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+def test_switching_a_has_the_shift_of_the_chosen_sign(panel, gap, direction):
+    """log a(n, 1) - log a(n, 0) = s * d(n), with d(n) > 0 for everyone."""
+    model = _switching_a(panel, gap=gap, direction=direction)
+    shapes = {rv.name: tuple(rv.shape.eval()) for rv in model.pymc_model.free_RVs}
+    assert shapes["a_offset"] == (N_PEOPLE,)
+    assert shapes["a_shift_offset"] == (N_PEOPLE,)
+    assert "a" in model._regime_params and "a" in model._person_params
+    rng = np.random.default_rng(7)
+    point = model.pymc_model.initial_point()
+    for name in ("a_offset", "a_shift_offset", "a_shift_mu"):
+        if name in point:
+            point[name] = rng.normal(0.0, 2.0, size=np.shape(point[name]))
+    if "a_shift_offset_log__" in point:
+        point["a_shift_offset_log__"] = rng.normal(0.0, 2.0, size=N_PEOPLE)
+    a = eval_at_point(model, model.pymc_model["a"], point)
+    assert a.shape == (N_PEOPLE, 2) and np.all(a > 0)
+    shift = np.log(a[:, 1]) - np.log(a[:, 0])
+    assert np.all(shift > 0) if direction == "asc" else np.all(shift < 0)
+
+
+@pytest.mark.parametrize("gap", ["lognormal", "halfnormal", "softplus"])
+def test_switching_a_without_shift_matches_pooled_a(panel, gap):
+    """A shift of exp(-50) is PR 4's model, a the same in both regimes."""
+    switching = _switching_a(panel, gap=gap)
+    shared_a = _pooled_va(panel, gap=gap)
+    common = {
+        "a_mu": np.log(1.1),
+        "a_sigma": 0.2,
+        "a_offset": np.array([0.3, -1.0, 0.8]),
+        "z": 0.45,
+        "t": 0.2,
+        "P": P_FIXED,
+    }
+    values = _pooled_values(switching, v_mu=0.3, v_gap=1.2, gap=gap, **common)
+    values.update(_shift_values(gap, -50.0))
+    got = _hmm_loglik(switching, values)
+    shared_values = _pooled_values(shared_a, v_mu=0.3, v_gap=1.2, gap=gap, **common)
+    want = _hmm_loglik(shared_a, shared_values)
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+def test_switching_a_matches_no_pooling_at_the_same_person_values(panel):
+    """The switching-a construction feeds each participant's a(n, k) through."""
+    model = _switching_a(panel)
+    none = _model(panel, pooling="none")
+    values = _pooled_values(
+        model,
+        v_mu=0.3,
+        v_gap=1.2,
+        a_mu=0.1,
+        a_sigma=0.2,
+        a_offset=np.array([0.3, -1.0, 0.8]),
+        a_shift_mu=np.log(0.4),
+        a_shift_sigma=0.5,
+        a_shift_offset=np.array([1.0, 0.0, -2.0]),
+        z=0.45,
+        t=0.2,
+        P=P_FIXED,
+    )
+    got = _hmm_loglik(model, values)
+    point = _point(model, values)
+    v = eval_at_point(model, model.pymc_model["v"], point)
+    a = eval_at_point(model, model.pymc_model["a"], point)
+    want = _hmm_loglik(
+        none,
+        {
+            "v": v,
+            "a": a,
+            "z": np.full(N_PEOPLE, 0.45),
+            "t": np.full(N_PEOPLE, 0.2),
+            "P": P_FIXED,
+        },
+    )
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+def test_switching_a_needs_two_regimes(panel):
+    """Same-sign shifts are defined for K = 2 only."""
+    with pytest.raises(NotImplementedError, match="K = 2"):
+        _model(panel, K=3, pooling=PartialPooling(params=("v", "a")))
+
+
+def test_switching_a_priors_can_be_set(panel):
+    """a's shift nodes take `priors=` like the other population nodes."""
+    pooling = PartialPooling(
+        params=("v", "a"),
+        priors={"a_shift_mu": {"name": "Normal", "mu": -1.0, "sigma": 0.5}},
+    )
+    model = _model(panel, pooling=pooling)
+    rv = model.pymc_model["a_shift_mu"]
+    assert float(rv.owner.inputs[-2].eval()) == pytest.approx(-1.0)
