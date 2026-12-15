@@ -9,8 +9,8 @@ def get_ddm_st_config() -> DefaultConfig:
     kernel half-width and the kernel SD is ``st / sqrt(3)``.
 
     Here ``st`` is the HALF-width of the uniform non-decision-time kernel
-    (``t ± st``), unlike ``full_ddm`` and HDDM, where ``st`` is the full width
-    (``t ± st/2``).
+    (``t ± st``), as in ``full_ddm`` and unlike HDDM, where ``st`` is the full
+    width (``t ± st/2``).
 
     Returns
     -------
@@ -44,8 +44,7 @@ def get_ddm_st_config() -> DefaultConfig:
                 },
                 "extra_fields": None,
                 # ssms draws the non-decision time as t + U(-st, st): st is the
-                # half-width, so the support starts at t - st. (hddm_wfpt's full_ddm
-                # reads st as the full width and declares 0.5.)
+                # half-width, so the support starts at t - st.
                 "ndt_edge_shift": {"param": "st", "scale": 1.0},
             },
         },
