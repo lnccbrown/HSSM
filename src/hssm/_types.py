@@ -17,7 +17,6 @@ SupportedModels = Literal[
     "ddm_st",
     "ddm_normal_st",
     "full_ddm",
-    "full_ddm_lan",
     "angle",
     "levy",
     "ornstein",
@@ -60,7 +59,9 @@ class LoglikConfig(TypedDict):
     bounds: dict[str, tuple[float, float]]
     extra_fields: Optional[list[str]]
     ndt_edge_shift: NotRequired[NDTEdgeShift]
-    rv: NotRequired[Callable[..., np.ndarray]]
+    # A simulator function, or the name of the ssm-simulators model to simulate
+    # with when it is not the model's own name.
+    rv: NotRequired[str | Callable[..., np.ndarray]]
     # A JAX implementation of this same likelihood, f(data, *list_params) -> (N,),
     # for callers that need JAX (the RLSSM registry); plain HSSM uses `loglik`.
     jax_loglik: NotRequired[Callable[..., Any]]

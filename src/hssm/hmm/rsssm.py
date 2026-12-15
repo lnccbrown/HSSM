@@ -30,7 +30,7 @@ from pymc.distributions.transforms import ordered as ordered_transform
 from ..base import HSSMBase
 from ..config import BaseModelConfig, _resolve_response_domains
 from ..defaults import INITVAL_SETTINGS
-from ..modelconfig import get_default_model_config
+from ..modelconfig import get_default_model_config, resolve_model_name
 from ..param.utils import _clamp_default_initval_to_bounds
 from ..plotting import theme
 from .config import RSSSMConfig
@@ -652,6 +652,8 @@ class RSSSM(HSSMBase):
             raise ValueError('`model` (e.g. "ddm") must be provided.')
         if K is None:
             raise ValueError("`K` (number of regimes) must be provided.")
+        if isinstance(model, str):
+            model = resolve_model_name(model)  # a deprecated name, as in HSSM
 
         model_name = (
             model if isinstance(model, str) else getattr(model, "model_name", "rsssm")
