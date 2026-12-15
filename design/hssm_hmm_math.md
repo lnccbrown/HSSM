@@ -185,30 +185,32 @@ HSSM's own HDDM-style group priors ([`prior.py`](../src/hssm/prior.py), `HDDM_SE
 
 The target model has v and a switching by regime, and v, a, z and t pooled across people. Each block is non-centred; Diagram 3 (§4) shows the shapes.
 
-**v: each person ordered by construction.** The hierarchy sits on the increments that PyMC's ordered transform already uses (§5 explains why):
+**v: each person ordered by construction.** The hierarchy sits on the increments that PyMC's ordered transform already uses (§5 explains why). Each gap is a draw from N(μ_g, σ_g) truncated at zero, reached from a standard-normal offset through the truncated normal's quantile function:
 
 ```math
 \begin{aligned}
 v_{n,0} &= \mu_v + \sigma_v\, \varepsilon^{v}_{n} \\
-v_{n,k} &= v_{n,k-1} + \exp\!\big( \mu_{g,k} + \sigma_{g,k}\, \varepsilon^{g}_{n,k} \big), \qquad k = 1, \dots, K-1
+v_{n,k} &= v_{n,k-1} + g_{n,k}, \qquad g_{n,k} = \mu_{g,k} - \sigma_{g,k}\, \Phi^{-1}\!\Big( \Phi\big(\mu_{g,k} / \sigma_{g,k}\big)\, \Phi\big(-\varepsilon^{g}_{n,k}\big) \Big), \qquad k = 1, \dots, K-1
 \end{aligned}
 ```
 
-- Each gap gets its own population distribution, here log-normal; at K = 2 there is one gap, with log-scale mean μ_g and spread σ_g. On the spike data it pulls small gaps up: the simulated small gaps were all 0.3, against a population median of 1.5, and no smaller gap was simulated (§8.5). PR 3 fits it against a positive gap with mass near zero (half-normal, or a softplus of a normal) and keeps whichever passes the gates.
-- The per-regime population means of v are derived quantities, exposed as Deterministics: μ_v for regime 0, and at K = 2 μ_v plus the gap's population mean for regime 1. That mean is exp(μ_g + σ_g²/2) for a log-normal gap and σ_g√(2/π) for a half-normal gap with scale σ_g; a softplus-normal gap has no closed form, so it is computed by Gauss–Hermite quadrature.
+- The map from the offset to the gap is increasing and one-to-one onto (0, ∞). The gap tends to 0 only as the offset tends to −∞, so a person's regimes can come as close as their data say, with no floor. When μ_g/σ_g is large the gap is close to μ_g + σ_g ε. The code writes the map with `erfc` and `erfcinv`, which stay accurate for large offsets.
+- Why this distribution, and the ones it replaced, is §9, decision 12. `PartialPooling(gap=...)` still offers positive gaps from a log-normal, exp(μ_g + σ_g ε), a half-normal, σ_g |ε|, or a softplus of a normal.
+- Each gap gets its own population (μ_g, σ_g); at K = 2 there is one gap. μ_g is the location of the untruncated normal, positive under its default prior, and not the gaps' mean.
+- The per-regime population means of v are derived quantities, exposed as Deterministics: μ_v for regime 0, and at K = 2 μ_v plus the gap's population mean for regime 1. For the truncated gap that mean is μ_g + σ_g φ(μ_g/σ_g)/Φ(μ_g/σ_g). It is exp(μ_g + σ_g²/2) for a log-normal gap and σ_g√(2/π) for a half-normal gap with scale σ_g; a softplus-normal gap has no closed form, so it is computed by Gauss–Hermite quadrature.
 - A descending order negates the ascending construction, as `_make_descending_anchor` does today.
 - Cost: a person whose data show no gap still pulls the population's gap mean and spread, since every person contributes a positive gap.
 
-**a: baseline plus a centred shift, the shift on the population's side.** At K = 2:
+**a: baseline plus a centred, signed shift.** At K = 2:
 
 ```math
-\log a_{n,k} = b_n + c_k\, s\, d_n, \qquad c = \big(-\tfrac{1}{2}, +\tfrac{1}{2}\big), \qquad b_n = \mu_b + \sigma_b\, \varepsilon^{b}_{n}, \qquad d_n = \exp\!\big(\mu_d + \sigma_d\, \varepsilon^{d}_{n}\big) \ge 0
+\log a_{n,k} = b_n + c_k\, s\, d_n, \qquad c = \big(-\tfrac{1}{2}, +\tfrac{1}{2}\big), \qquad b_n = \mu_b + \sigma_b\, \varepsilon^{b}_{n}, \qquad d_n = \mu_d + \sigma_d\, \varepsilon^{d}_{n}
 ```
 
-- s ∈ {+1, −1} is an option for the shift's direction, as v's ordering has one. It is not estimated: estimating it would bring back the second mode that same-sign shifts remove (§5, §8.6).
-- As d → 0 every regime shares a = exp(b), the "a pooled, same in every regime" model of PR 4. A log-normal d never reaches 0, so parity tests set it through its link (μ_d = −50) or call the person-level construction with d = 0 directly.
-- The magnitudes are log-normal here; PR 5 uses whichever positive distribution PR 3 keeps for v's gap.
-- For K > 2 the centred form has shifts that sum to zero across regimes. How same-sign shifts generalise beyond K = 2 is open (PR 5).
+- The shift d is signed: a person's a may rise or fall with v. v alone labels the regimes, since each person is ordered on v (§5). s ∈ {+1, −1} (`shift_direction`) only sets the sign convention of μ_d.
+- With a positive gap distribution (`gap="lognormal"`, `"halfnormal"` or `"softplus"`) d is a positive magnitude from that distribution, d_n = exp(μ_d + σ_d ε) for the log-normal, and every person's shift has the sign s: the spike's same-sign shift (§8.6). There s is not estimated: estimating it would bring back the second mode that same-sign shifts remove (§5). On a population whose true shifts have both signs, same-sign shifts mislabel people (§9, decision 11).
+- d = 0 gives every regime a = exp(b), the "a pooled, same in every regime" model of PR 4. A signed d reaches it at μ_d = 0 and ε = 0. A log-normal d never does, so parity tests set it through its link (μ_d = −50) or call the person-level construction with d = 0 directly.
+- Pooling a switching a with K > 2 raises `NotImplementedError`: how a centred shift generalises beyond K = 2 is open.
 
 **z and t: pooled per person, the same in every regime.**
 
@@ -220,20 +222,22 @@ t has a soft floor and no hard bound at the fastest RT. HSSM's analytical DDM cl
 
 **p_outlier** is not pooled. RSSSM accepts it fixed per regime (a length-K vector) or switching (listed in `switching_params`); a scalar or a single prior shared by all regimes raises `NotImplementedError` (the global iid form, rejected by [hssm_hmm.md decision 10.1.9](./hssm_hmm.md#101-decisions)). Under partial pooling only the fixed vector is allowed: `p_outlier` in `switching_params` raises ([hssm_hmm.md §11.2](./hssm_hmm.md#112-rules-for-every-pr)), and no PR of this release lifts that. The spike's lapse fits used the rejected global form (§8.1).
 
-**Default priors** (the spike's; the prior predictive check of §8.8 covers all but a's shift). The population means of a, z and t are HSSM's HDDM group means (`HDDM_MU`) moment-matched onto the link scale (check 9); the spreads are HalfNormal on the link scale.
+**Default priors** (the spike's, except those of v's gap and P's spread). The prior predictive check of §8.8 covers them all except the gap's: it used the spike's log-normal gap, and P's spread at HalfNormal(0.25), (0.5) and (1). The population means of a, z and t are HSSM's HDDM group means (`HDDM_MU`) moment-matched onto the link scale (check 9); the spreads are HalfNormal on the link scale.
 
 | Block | Population mean | Spread between people |
 | --- | --- | --- |
 | v (regime 0) | μ_v ~ N(0, 2) | σ_v ~ HalfNormal(0.4) |
-| log v gap | μ_g ~ N(0, 1) | σ_g ~ HalfNormal(0.4) |
+| v gap (truncated normal) | μ_g ~ LogNormal(0, 1) | σ_g ~ HalfNormal(1) |
 | log a baseline b | μ_b ~ N(0.294, 0.472), from Gamma(mean 1.5, sd 0.75) | σ_b ~ HalfNormal(0.3) |
-| log shift magnitude d (same-sign) | μ_d ~ N(−1.5, 1) | σ_d ~ HalfNormal(0.5) |
+| shift d of log a (signed) | μ_d ~ N(0, 0.5) | σ_d ~ HalfNormal(0.3) |
 | logit z | μ_z ~ N(0, 0.458), from Beta(10, 10) | σ_z ~ HalfNormal(0.5) |
 | log t | μ_t ~ N(−1.956, 0.833), from Gamma(mean 0.2, sd 0.2) | σ_t ~ HalfNormal(0.5) |
-| stay logits (K = 2) | m_k ~ N(2.303, 1), 2.303 = log(20/2) | τ_k ~ HalfNormal(0.5) |
+| stay logits (K = 2) | m_k ~ N(2.303, 1), 2.303 = log(20/2) | τ_k ~ HalfNormal(1) |
 
 - The exact moment match for logit z gives a spread of 0.459; the spike used 0.458.
-- The shift prior is the one the spike's same-sign variant used; PR 5 confirms it. The pooled-normal shift the spike also fitted had μ_d ~ N(0, 0.5) and σ_d ~ HalfNormal(0.3) on d itself.
+- μ_g's LogNormal(0, 1) is the log-normal gap's N(0, 1) prior on the log of the median gap, moved onto the location. With σ_g ~ HalfNormal(1) it puts the population's mean gap at a median of 1.37, with 90% of its mass between 0.41 and 5.19.
+- The signed shift's prior is that of the pooled-normal shift the spike fitted (§8.6); §8.8's prior predictive check used it. Under a positive gap distribution the shift's prior is the spike's same-sign one: μ_d ~ N(−1.5, 1) and σ_d ~ HalfNormal(0.5) on the log magnitude for the log-normal. The log-normal gap keeps μ_g ~ N(0, 1) and σ_g ~ HalfNormal(0.4).
+- τ_k's HalfNormal(1) replaced the spike's HalfNormal(0.5), which pulled people's stay probabilities together at a true logit spread of 1.0 (§9, decision 23).
 - HSSM's link-scale defaults for a group intercept, mean N(0, 0.25) and spread Weibull(1.5, 0.3), also give plausible data for a and z (§8.8). But they hold a's population mean within 0.61–1.63 (95%, check 9).
 - Starting values: every spread at 0.1 (the prototype's lesson against the degenerate mode), t's population mean at log 0.025, and the offsets, μ_v and μ_g jittered.
 
@@ -254,9 +258,9 @@ At K = 2 it reduces to each person's persistence in regime k, with an expected d
 ```
 
 - **Sampler-friendly.** It is non-centred and unconstrained, which suits NUTS.
-- **Same centre as 0.6.0's default.** Centring the switch logits at η = log(2/20) ≈ −2.30 reproduces the 0.6.0 sticky prior's mean matrix at the centre, for any K (check 7); the two priors still differ. At K = 2 the sticky stay probability is Beta(20, 2), with mean 0.909 and median 0.921. The logistic-normal's median stays at 0.909 for any spread, while its mean drops: with m fixed at 2.303 it falls from 0.909 to 0.901 at a logit spread of 0.5 and to 0.877 at 1.0. Under the default m_k ~ N(2.303, 1) the mean is already 0.877 at zero spread, and 0.870 with τ_k ~ HalfNormal(0.5) (check 8).
+- **Same centre as 0.6.0's default.** Centring the switch logits at η = log(2/20) ≈ −2.30 reproduces the 0.6.0 sticky prior's mean matrix at the centre, for any K (check 7); the two priors still differ. At K = 2 the sticky stay probability is Beta(20, 2), with mean 0.909 and median 0.921. The logistic-normal's median stays at 0.909 for any spread, while its mean drops: with m fixed at 2.303 it falls from 0.909 to 0.901 at a logit spread of 0.5 and to 0.877 at 1.0. Under the default m_k ~ N(2.303, 1) the mean is already 0.877 at zero spread, and 0.853 with the default τ_k ~ HalfNormal(1) (0.870 with the spike's HalfNormal(0.5); check 8).
 - **Ready for covariates.** Adding βⱼₖ · xₙₜ to the logits gives covariate-driven switching (fatigue, reward, condition). P then varies by trial and enters the scan as a (T, N, K, K) sequence. That is outside this release.
-- **Evidence.** In the spike (seed 1, true logit spread 0.5) a per-person P recovered stay probabilities with RMSE 0.030 and 95% coverage, against 0.035 and 37.5% for a global P (§8.7).
+- **Evidence.** In the spike (seed 1, true logit spread 0.5) a per-person P recovered stay probabilities with RMSE 0.030 and 95% coverage, against 0.035 and 37.5% for a global P (§8.7). In the release runs at a true logit spread of 1.0 (3 seeds, §9 decision 23) the default model had an RMSE of 0.105 and covered 98 of 120 stay probabilities, against 0.123 and 41 of 120 for a global P with no pooling.
 
 **Rejected: a Dirichlet hierarchy.** Each person's row would be a Dirichlet draw around a population mean row, with a concentration κⱼ measuring how alike people are:
 
@@ -523,7 +527,7 @@ Coverage is over 40 values for v, a and P(stay) (20 people × 2 regimes) and 20 
 - **Against the recovery gate as recalibrated** ([hssm_hmm.md §11.3](./hssm_hmm.md#113-gate-numbers): coverage counted over the 3 seeds, RMSE as a geometric mean of the per-seed ratios to no pooling, within 1.10):
   - The target fit (seeds 1–3) passes every block: coverage v 105/120, a 106/120, P(stay) 110/120, z 57/60, t 57/60 (thresholds 100/120 and 48/60, check 13); RMSE ratios v 0.82, a 0.73, z 0.71, t 0.87, P(stay) 0.94 (check 14). Its convergence gates pass on all 3 seeds.
   - The same-sign fit ran on seeds 1 and 4 only, and no pooling only on seeds 1–3, so it cannot be judged in full. Counted over its 2 seeds it covers v 66/80, a 68/80, P(stay) 72/80, z 33/40 and t 36/40, all above the 2-seed thresholds (65/80, 31/40); its seed-1 RMSE ratios are 0.73–0.88. Both seeds pass the convergence gates.
-  - No pooling, judged as Gate 1 ([hssm_hmm.md §11.5](./hssm_hmm.md#pr-1--baseline-for-v--a)), covers v 103/120, a 101/120, z 56/60 and t 58/60, all passing, but seed 3 fails the person ESS gate.
+  - No pooling, judged as Gate 1 ([hssm_hmm.md §11.5](./hssm_hmm.md#pr-1--baseline-for-v--a)), covers v 103/120, a 101/120, z 56/60 and t 58/60, all passing, but seed 3 fails the person ESS gate. This is the spike's stand-in. Today's no pooling, on the PR 1 simulator, fails Gate 1 (§9, decision 22).
 
 ### 8.5 Small v gaps
 
@@ -587,9 +591,14 @@ Each decision with the evidence behind it. [hssm_hmm.md §11](./hssm_hmm.md#11-h
 8. **Existing fits keep their numbers.** A global P goes through the new code as (1, K, K). Parity is bit-for-bit only against 0.6.0's forward pass with a global P; structurally different comparisons use tolerances (rtol 1e-12 in float64). Fixed-seed draws are not compared across structures, since a 1e-14 change in a gradient re-routes NUTS.
 9. **t keeps its soft floor, with no hard bound at the fastest RT.** Without lapses, no draw of t in any spike fit reached anyone's fastest RT (closest 0.018 s below); with lapses, the lapse absorbs trials faster than t, a mechanism that holds for any `p_outlier` > 0, fixed or inferred (§8.9). Divergence counts are no evidence either way: crossing the floor costs about 65–70 nats per trial, below the divergence threshold of 1,000.
 10. **a switches as baseline plus a centred shift** (§8.6): lower RMSE and better mixing than independent offsets on seed 1.
-11. **a's shift is pooled, on the population's side (same sign for everyone), with a direction option** (§3.2, §8.6). Under the pooled normal shift, chains disagreed on a's labels for 2 people on one seed of 4; same-sign shifts converged there (group R-hat 1.007, person 1.004), on a seed whose true shifts were all positive. Its costs are the assumed common direction, which can mislabel a person whose true shift opposes it (§5), and the pull on small shifts. Gate 2 judges it on the default population, counting flips against the simulated regime path (decision 21); PR 5 reports its cost on a population with shifts of both signs.
-12. **v's gap distribution is chosen by PR 3:** the log-normal against a positive distribution with mass near zero (half-normal or softplus-normal), whichever passes the gates on the PR 1 simulator. The same choice then applies to a's shift magnitudes (PR 5). On seeds 1–3 the log-normal pulled the 0.3 gaps up (§8.5).
-13. **The default priors are those of §3.2.** The prior predictive check (§8.8) covers all of them except a's shift, for which it used the pooled-normal prior; the same-sign shift prior rests on the spike's two same-sign fits until PR 5 confirms it.
+11. **a's shift is pooled and signed** (§3.2). The spike chose same-sign shifts: under its pooled normal shift, chains disagreed on a's labels for 2 people on one seed of 4, while same-sign shifts converged there (group R-hat 1.007, person 1.004), on a seed whose true shifts were all positive (§8.6). On the mixed-sign population (seed 1, z and t the same for everyone), same-sign log-normal shifts mislabelled small-gap people 0 and 4 in every chain and covered 23 of 40 values of a; 8 people's shifts came out with the wrong sign. With v's gap truncated (decision 12), v alone labels each person, and the shift can take either sign. On the same data the signed shift had no divergences, covered 32 of 40 values of a (RMSE 0.119 against 0.213) and gave no shift the wrong sign. But it labelled small-gap people 0 and 4, whose true shifts are negative, the swapped way in some chains (person 0 in 2 chains of 4, person 4 in 1), so the chains disagree (person R-hat 1.53). A person whose regimes barely differ in v has nothing in their own data to fix the labels; same-sign shifts fix them by assumption, wrongly for these two people. Same-sign shifts remain available with the positive gap distributions.
+12. **v's gap is a normal truncated at zero** (§3.2). PR 3's plan compared the log-normal gap with positive gaps that have mass near zero, because on seeds 1–3 the log-normal pulled the 0.3 gaps up (§8.5). The choice was made instead on the full model with a per-person P (decision 23). There the log-normal gap had divergences on every seed, at the tip of an L-shaped posterior in a person's two values of v, where one regime is barely used. Three alternatives were fitted on seeds 1–3 at a stay-logit spread of 1.0:
+    - **A signed normal gap**, which orders the population and not each person: no divergences, but on seeds 1 and 2 a person's v swapped order while their a and P did not, and person-level ESS fell below 400.
+    - **The same with symmetric labels:** 4 and 111 divergences on seeds 2 and 3.
+    - **A folded normal gap**, |μ_g + σ_g ε|: seeds 1 and 2 passed, but on seed 3 one chain held a person in the mirror image μ_g + σ_g ε < 0, which pulled μ_g and σ_g (R-hat 1.23, ESS 13).
+
+    The truncated normal has one offset per gap and one gap per offset, so it has no mirror image, and no floor near 0. It had no divergences on any seed (decision 23). The log-normal, half-normal and softplus gaps remain options.
+13. **The default priors are those of §3.2.** The prior predictive check (§8.8) covers all of them except the truncated gap's.
 14. **The group-level gate is R-hat ≤ 1.02 and bulk and tail ESS ≥ 400** at 4 × 1,000 draws, recalibrated from R-hat ≤ 1.01 and ESS ≥ 1,000. Every converged target fit missed 1,000 (μ_g at 530–665, and other nodes as low as 705, §8.2) while passing 400 and R-hat ≤ 1.015. It applies to every population node and to every parameter a model keeps global (P under a global P, and a, z or t while they are not yet pooled).
 15. **Person-level gates allow for R-hat's noise.** With 4 chains, rank-normalised R-hat on chains that have converged exceeds 1 by about 4/ESS (about C/ESS with C chains): at a median ESS of 400, a third of 160 person-level values exceed 1.01 and the largest is about 1.03 (check 10). So "≤ 1.01 for every person" fails nearly every converged run; the gate is bulk and tail ESS ≥ 400 for every value, max R-hat ≤ 1.05, and at most 5% of values above 1.02. Such a run at a median ESS of 400 already fails the ESS gate (its smallest ESS is 247); runs that pass it have a median ESS near 580 or more, and in check 10b they had at most 1.2% of values above 1.02, none near 5%. So the 5% rule fails only runs whose chains disagree.
 16. **The stationary starting state is opt-in** (§3.4).
@@ -598,6 +607,34 @@ Each decision with the evidence behind it. [hssm_hmm.md §11](./hssm_hmm.md#11-h
 19. **Recovery is judged over seeds, not per seed** ([hssm_hmm.md §11.3](./hssm_hmm.md#113-gate-numbers)). Coverage is counted over the 3 seeds; a block passes when its count is at least the 1st percentile of Binomial(n, 0.90): 100 of 120 values, 48 of 60 (check 13). RMSE passes when the geometric mean over the 3 seeds of the ratio to no pooling on the same data is at most 1.10; with the spike's seed-to-seed spread, a block truly 10% better than no pooling fails 1.3% of the time and one truly 20% worse passes 17% of the time (check 14). The convergence gates must pass on every seed; a seed that fails only on ESS is first rerun once with 2,000 draws per chain. A recovery failure is confirmed on 2 more seeds, judged over all 5, before any fallback fires, and a fallback model is judged by the same gate. Judged per seed and per block, as before, a calibrated fit passes all three seeds 16.5% of the time (check 12), and the spike's target fit would have failed on every seed; under this rule it passes (§8.4).
 20. **Each PR is judged on a population its model can describe, and only on the blocks it models per person** ([hssm_hmm.md §11.3](./hssm_hmm.md#113-gate-numbers)). A block kept global cannot match 20 different true values: on the PR 1 population, one value per block (per regime for a) has an RMSE floor of 0.049 for z, 0.062 for t and 0.245 for a (0.243 for one a per person in both regimes; check 16), against no pooling's 0.026–0.035, 0.031–0.041 and 0.135–0.179 (§8.3). Global blocks also bias v. ⚠ unverified: fitting each person's v with a, z and t held at population values gave a v RMSE of about 0.3 in a calculation with known regimes, against no pooling's 0.135–0.272; no fit has checked it. So PRs 3–5 run on populations whose spreads are 0 for the blocks they keep global, against no pooling on the same data.
 21. **Label flips are counted against the simulated regime path** (§5), because under a same-sign shift and per-person ordering on v neither a's nor v's sign can show one.
+22. **Gate 1 failed; it is proposed as a reported baseline** (PR 1, #1560). ⚠ Not decided: a maintainer accepts or rejects this. Today's no pooling at target size, on 5 seeds at the simulator's Δt = 1e-4 s:
+    - Seeds 1 and 4 pass every per-seed gate. Seed 2 fails on 2 divergences only.
+    - Seed 3: small-gap person 19 is labelled the swapped way in all 4 chains (balanced accuracy 0.18–0.21), with 16 divergences.
+    - Seed 5: two chains are stuck in a minor swapped mode for small-gap person 5 (a's R-hat 1.65; P's R-hat 1.048).
+    - Coverage over the 5 seeds: v 173/200, a 167/200, z 87/100, t 85/100. a misses its threshold of 170.
+    - No threshold change passes seeds 3 and 5 without switching off the flip gate. Their flipped chains score 0.16–0.21. No person who is near chance fell below 0.4 in 400 person-chains, so the 0.4 margin stays.
+    - There are two mechanisms:
+      - **The global P favours the swap.** Seed 3 person 19's own stay probabilities are ordered against the population's. Their swapped share of the posterior is 0.87 at the population P and 0.17 at their own P. PR 8's per-person P addresses this.
+      - **The labels are ambiguous.** Seed 2 person 19's swapped share is 0.55 at either P. A pooled shift for a addresses this: with the population's own prior on the shift, no small-gap person keeps more than 0.002 of the mass in a swapped mode.
+    - Longer sampling does not help. Fitted alone with P pinned at the population P, at 4 × (2,000 + 2,000), seed 3 person 19 stays swapped in 3 of 4 chains.
+    - The proposal: Gate 1 is reported, not passed, and PR 3 depends on PR 1's simulator and these numbers, not on a pass.
+      - Its RMSEs remain the baseline for the RMSE ratios of PRs 6 and 8. PRs 3–5 fit their own baselines (decision 20).
+      - Gates 2 and 3 are unchanged, flips included.
+      - The review also suggested counting flips in Gates 2 and 3 only among people the model can identify. That is not adopted here.
+23. **Gate 3 at a stay-logit spread of 1.0 misses two thresholds; the release model is proposed with both documented** (#957). ⚠ Not decided: a maintainer accepts or rejects this. The release model is `PartialPooling(params=("v", "a", "z", "t"))` with the truncated gap and signed shift (decisions 11 and 12), and `LogisticNormalTransitions()` with τ_k ~ HalfNormal(1). It was fitted on the default population at a stay-logit spread of 1.0, against no pooling with a global P on the same data, at 4 × (1,000 + 1,000):
+
+    | seed | divergences | group R-hat max | group ESS min, bulk / tail | person ESS min, bulk / tail | person R-hat max | flips | per-seed gates |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | 1 | 0 | 1.004 | 437 / 377 | 1087 / 686 | 1.004 | none | fail: group tail ESS |
+    | 2 | 0 | 1.011 | 498 / 576 | 833 / 812 | 1.005 | none | pass |
+    | 3 | 0 | 1.004 | 765 / 905 | 842 / 996 | 1.005 | none | pass |
+
+    - **Recovery over the 3 seeds.** Coverage: v 108/120, a 108/120, z 52/60, t 57/60 and P(stay) 98/120, against thresholds of 100 and 48. RMSE ratio to no pooling (geometric mean): v 0.62, a 0.61, z 0.68, t 0.72 and P(stay) 0.87, so P(stay) passes Gate 3's ratio below 1.
+    - **Miss 1: seed 1's group tail ESS**, 377 against 400. It is the lower tail of μ_g, which is a location and not reported. The population's mean gap, the reported quantity, had a bulk and tail ESS of 951 and 1,286 and was recovered (1.196 against a true 1.214).
+    - **Miss 2: P(stay)'s coverage**, 98 against 100. The 99% intervals cover 119 of 120. Every model with a per-person P missed this threshold, no pooling included (95–98 of 120).
+    - **The model it replaces.** The log-normal gap with same-sign shifts and τ_k ~ HalfNormal(0.5) passed no seed (17, 2 and 13 divergences) and covered 95 values of P(stay). τ_k's prior changed because HalfNormal(0.5) pulled people's stay probabilities together. On seed 3 HalfNormal(1) raised P(stay)'s coverage from 31 to 32 of 40 and lowered its RMSE from 0.112 to 0.098 (folded gap), and HalfNormal(0.25) lowered its coverage to 26 (log-normal gap).
+    - **At a stay-logit spread of 0.5** only the replaced model was fitted: divergences on seeds 1 and 3 (1 and 9), and coverage of a 99/120 and of P(stay) 98/120.
+    - **With one shared P.** The same pooling with the default sticky Dirichlet P, fitted on seeds 1–3 of the default population (stay-logit spread 0.5) at 4 × (1,000 + 1,000), passes every per-seed gate on all three seeds: 0 divergences, group R-hat at most 1.010, group ESS at least 509 / 423 (bulk / tail, seed 3), person ESS at least 646 / 494 and no flips. Coverage over the seeds: v 107/120, a 103/120, z 50/60 and t 54/60, against thresholds of 100 and 48. One P cannot match 20 people's stay probabilities, so P(stay) is reported, not gated: its 90% intervals cover 38 of 120 true values.
 
 **Outside this release:** switching t or z; pooling `p_outlier`, or inferring it (switching) under partial pooling; group-level regressions (where bambi re-enters, [hssm_hmm.md §8](./hssm_hmm.md#8-extensibility-where-v2v3-features-plug-in)); covariate-driven switching; a Dirichlet transition hierarchy; leave-one-participant-out with each person's parameters integrated out (it needs PR 7's batched filter and should be validated against exact refits with a k̂ threshold).
 
@@ -613,14 +650,15 @@ Each decision with the evidence behind it. [hssm_hmm.md §11](./hssm_hmm.md#11-h
 | Regime recovery is unaffected by pooling | Reported (prototype; not reproducible here) | FFBS accuracy 0.79 to 0.88 per person |
 | Pooling a, z and t; a as baseline plus shift | Established (spike) | §8.3, §8.6 |
 | Per-person label ordering on v | Established (spike) | Ordered by construction. Chains can still disagree on a's labels under a pooled normal shift, and a same-sign shift can mislabel a person whose true shift opposes it (§5) |
-| Per-person transition matrices | Established at a logit spread of 0.5 (spike, one seed) | §8.7. Open at 1.0 and on more seeds (PR 8) |
+| Per-person transition matrices | Established at logit spreads of 0.5 (spike, one seed) and 1.0 (3 seeds), with one miss | §8.7; §9, decision 23: P(stay) covers 98 of 120 values against 100 |
 | Sampler default for hierarchical fits | Decided | nutpie under partial pooling (decision 2) |
-| Small v gaps | Open | The log-normal gap pulls 0.3 gaps up (§8.5); smaller gaps were not simulated. PR 3 compares a gap with mass near zero |
-| How same-sign shifts generalise to K > 2 | Open | PR 5 |
-| Same-sign shifts when true shifts have both signs | Open | Not run: seeds 1 and 4 had no negative shift (§8.6). PR 5, on the simulator's mixed-sign option |
+| Small v gaps | Decided | A truncated-normal gap, with no floor near 0 (§9, decision 12). Gaps below 0.3 were not simulated |
+| How a's shift generalises to K > 2 | Open | Pooling a switching a with K > 2 raises `NotImplementedError` |
+| Shifts of a with both signs | Decided, with a known limit | §9, decision 11: same-sign shifts mislabel people on the mixed-sign population, so the default shift is signed; chains can still disagree on the labels of a small-gap person whose shift has the minority sign |
 | `p_outlier` high under the lapse mixture | Open | 0.079 against 0.05, for one inferred `p_outlier` shared by all regimes and people (one global d, seed 4; §8.9), a form RSSSM rejects. No PR here infers `p_outlier` under partial pooling |
-| LAN emissions under partial pooling | Open | nutpie's JAX backend, or NotImplementedError (PRs 2 and 3) |
-| Results on the `RSSSM` class itself | Open | The spike used a hand-built model with HSSM's emission and recursion; each PR's recovery runs settle it |
+| LAN emissions in hierarchical models | Decided | `NotImplementedError` in this release, under partial pooling and with `LogisticNormalTransitions` |
+| Results on the `RSSSM` class itself | Established | The release's recovery runs fit the `RSSSM` class (§9, decisions 11, 12 and 23) |
+| Gate 1: today's no pooling at target size | Failed (PR 1); reported baseline proposed, not decided | §9, decision 22: seeds 3 and 5 hold swapped labels for one small-gap person each; a covers 167/200 against 170 |
 
 ---
 
@@ -670,6 +708,7 @@ Output of `uv run python checks.py` (HSSM's environment: NumPy 2.4.6, SciPy 1.18
 8. sticky Beta(20, 2) P(stay): mean=0.909  median=0.921
 8. default m ~ N(2.303, 1), tau ~ HalfNormal(0.0): mean P(stay)=0.877  median=0.909
 8. default m ~ N(2.303, 1), tau ~ HalfNormal(0.5): mean P(stay)=0.870  median=0.909
+8. default m ~ N(2.303, 1), tau ~ HalfNormal(1.0): mean P(stay)=0.853  median=0.909
 9. log a ~ N(0.294, 0.472); logit z ~ N(0.000, 0.459); log t ~ N(-1.956, 0.833)
 9. HSSM link-scale N(0, 0.25) on log a: 95% of population means in [0.61, 1.63]
 10. median ESS=411: mean(R-hat - 1)=0.0092 (4/ESS=0.0097); share > 1.01=34%, share > 1.02=4.4%, max=1.028
@@ -856,7 +895,7 @@ print(
 #    N(-eta, 1 + tau^2) given tau = s|x| (s = 0 means tau = 0); the median stays
 #    expit(-eta)
 w2 = gh_w[:, None] * gh_w[None, :] / np.sum(gh_w) ** 2
-for s in (0.0, 0.5):
+for s in (0.0, 0.5, 1.0):
     sd = np.sqrt(1.0 + (s * gh_x[:, None]) ** 2)
     mean_def = np.sum(w2 * expit(-eta + sd * gh_x[None, :]))
     print(

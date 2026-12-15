@@ -1277,6 +1277,7 @@ Two lessons from the spike:
 
 - **Scope:** `PartialPooling(params=("v",))`. v (N, K) from the base drift's mean and spread and the gaps' population parameters, non-centred, so that each person is ordered by construction (math §3.2). a, z and t stay global. The emission builder and FFBS take a shape per parameter, built on PR 7's batched filter, not on the NumPy loops PR 7 removes.
 - **The gap's distribution:** fit the log-normal gap against a positive gap with mass near zero (half-normal, or a softplus of a normal) on the PR 1 simulator, and keep whichever passes the gates. On the spike's seed 1 the log-normal pulled the small-gap people up and v's coverage was 77.5% (math §8.5). Between candidates that both pass, prefer the lower gap RMSE for the small-gap people, since the gate counted over seeds passes the log-normal (math §8.4). State the costs of the one kept, including that a person whose data show no gap pulls the population's gap mean and spread. Expose the per-regime population means of v as Deterministics; math §3.2 gives each candidate's gap mean. If the kept gap is not log-normal, the PR sets its default priors and updates math §3.2.
+  - **Outcome:** a normal truncated at zero, chosen on the full model with a per-person P (math §9, decision 12). The log-normal, half-normal and softplus gaps remain options.
 - **Descending order** by negation, as `_make_descending_anchor` does.
 - **Sampler:** `sample()` defaults to nutpie under partial pooling and raises `ImportError` naming `hssm[nutpie]` when it is missing. An explicit `nuts_sampler="numpyro"` runs with a warning. Full and no pooling keep numpyro.
 - **Default priors** and starting values as in math §3.2 (spreads start at 0.1).
@@ -1301,6 +1302,7 @@ Two lessons from the spike:
 
 - **Scope:** a switching under partial pooling as baseline plus a centred shift, log a(n, k) = b(n) ∓ s·d(n)/2 at K = 2, with b(n) from PR 4 (math §3.2). v stays the ordering anchor.
 - **The shift d(n):** pooled, non-centred, each person's shift on the population's side: positive magnitudes (log-normal, or the gap distribution PR 3 keeps) and an option for the shift's direction s, as v's ordering has one. Under the spike's pooled normal d, chains disagreed on a's labels for 2 people on one seed of 4; same-sign shifts converged there (math §8.6), but every true shift on that seed was positive. The spike's prior on the log magnitude was μ_d ~ N(−1.5, 1), σ_d ~ HalfNormal(0.5); the PR confirms it.
+  - **Outcome:** under the default truncated gap the shift is signed, d(n) = μ_d + σ_d ε, with μ_d ~ N(0, 0.5) and σ_d ~ HalfNormal(0.3). Same-sign shifts mislabelled people on the mixed-sign population and remain only with the positive gap distributions (math §9, decision 11).
 - **K > 2:** how same-sign shifts generalise is open (math §10). Implement it or raise `NotImplementedError`, and say which.
 - **NotImplementedError:** §11.2's list; pooled z or t (PR 6).
 - **Population:** the default with the spreads of z and t at 0; for the report below, also the mixed-sign population with the spreads of z and t at 0 (§11.4).
@@ -1336,6 +1338,7 @@ Two lessons from the spike:
 - **Fast tests:** zero offsets give the global P softmax(η) (rtol 1e-12, on `hmm_loglik`); rows sum to 1.
 - **Slow tests:** per-person stay probabilities at a simulated logit spread of 0.5, including people with small v gaps; allowance 2.5 min. Spread 1.0 runs at target size only. A per-person P loses the help a shared, asymmetric P gives in fixing labels (math §5).
 - **Gate 3:** the gate numbers on both populations, with P(stay) now gated; and the geometric mean over the 3 seeds of P(stay)'s RMSE ratio to a global-P fit on the same data below 1. Otherwise ship the global P (PR 7 stays). Early evidence: at a logit spread of 0.5 on one seed, RMSE 0.030 against 0.035 and coverage 95% against 37.5% (math §8.7). Spread 1.0 and more seeds are open. ⚠ unverified: even with known DDM parameters, one person's stay logit has a posterior SD of about 0.54.
+  - **Outcome:** τ_k ~ HalfNormal(1) replaced HalfNormal(0.5). At a spread of 1.0 the release model misses two thresholds: one seed's group tail ESS (377) and P(stay)'s coverage (98 of 120 against 100). The RMSE ratio to a global P is 0.87. Shipping it with both documented is proposed, not decided (math §9, decision 23).
 - **Depends on:** PRs 1 and 7 (the simulator's per-person-P options); it branches from `main` once both have merged.
 
 #### PR 9 — Stationary starting state
@@ -1388,13 +1391,13 @@ flowchart LR
 
 ### 11.7 Open questions
 
-- **Small v gaps:** which positive gap distribution passes the gates (PR 3); the same choice applies to a's shift magnitudes (PR 5).
-- **Same-sign shifts for K > 2** (PR 5).
+- **Small v gaps:** settled by a truncated-normal gap (math §9, decision 12).
+- **a's shift for K > 2:** pooling a switching a with K > 2 raises `NotImplementedError`.
 - **`p_outlier` comes out high under the lapse mixture:** 0.079 (90%: 0.072–0.087) against 0.05, with 5.3% lapses realised, for one inferred `p_outlier` shared by all regimes and people (the spike's converged lapse fit: one global d, seed 4), a form RSSSM rejects. The cause is not established; HSSM's lapse term omits 1/n_choices on the response (#1323). It bears on any inferred `p_outlier`, including 0.6.0's switching one; no PR of this release infers `p_outlier` under partial pooling.
-- **Same-sign shifts when true shifts have both signs:** what they cost, reported by PR 5 on the mixed-sign population.
-- **Gate 3 at a logit spread of 1.0, and on more seeds** (PR 8).
-- **LAN emissions under partial pooling:** nutpie's JAX backend, or `NotImplementedError` (PRs 2 and 3).
-- **Gate 1 for no pooling:** whether today's no pooling meets it at target size (PR 1, §11.5). The spike's stand-in passed its coverage and group gates and missed person ESS on one seed of 3.
+- **Same-sign shifts when true shifts have both signs:** they mislabelled people on the mixed-sign population, so the default shift is signed. Chains can still disagree on the labels of a small-gap person whose shift has the minority sign (math §9, decision 11).
+- **Gate 3 at a logit spread of 1.0:** two thresholds missed; whether the release ships the per-person P with both documented is for a maintainer to decide (math §9, decision 23).
+- **LAN emissions under partial pooling:** `NotImplementedError` in this release.
+- **Gate 1 for no pooling:** today's no pooling fails it at target size (PR 1, #1560). Seeds 3 and 5 hold swapped labels for one small-gap person each, and a covers 167/200 against 170. No threshold change passes it. A maintainer decides whether it becomes a reported baseline (math §9, decision 22), which lets PR 3 proceed.
 - **Reviewer:** a maintainer, named before any PR is marked ready.
 
 ---

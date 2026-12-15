@@ -1203,7 +1203,7 @@ class RSSSM(HSSMBase):
         shared = [p for p in self.list_params or [] if p not in self.switching_params]
         spec = self.model_config.pooling
         if isinstance(spec, PartialPooling):
-            pooling = f"partial ({', '.join(spec.params)}; {spec.gap} increments)"
+            pooling = f"partial ({', '.join(spec.params)}; {spec.gap} gaps)"
         else:
             pooling = "none" if isinstance(spec, NoPooling) else "full"
         output = [

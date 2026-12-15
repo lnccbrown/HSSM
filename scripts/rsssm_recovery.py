@@ -87,7 +87,7 @@ DATA_SETTINGS: dict[str, Any] = {
 FIT_SETTINGS: dict[str, Any] = {
     "pooling": "none",
     "pooled": None,
-    "gap": "lognormal",
+    "gap": "truncated",
     "switching": SWITCHING_PARAMS,
     "transitions": "dirichlet",
     "nuts_sampler": None,
@@ -193,47 +193,6 @@ def data_hash(data) -> str:
     """Return the SHA-256 of the simulated data's columns, as float64."""
     values = np.ascontiguousarray(data[_DATA_COLUMNS].to_numpy(dtype=float))
     return hashlib.sha256(values.tobytes()).hexdigest()
-
-
-#: Population nodes of partial pooling and of a transition matrix per person
-#: (those of the fitted model are judged).
-_POPULATION_NODES = [
-    f"{name}_{part}"
-    for name in ("v", "v_gap", "a", "a_shift", "z", "t", "switch_logit")
-    for part in ("mu", "sigma")
-]
-
-
-def _nodes(pooling: str, posterior, pooled=None) -> tuple[list[str], list[str]]:
-    """Return the group- and person-level nodes judged under ``pooling``.
-
-    Under no pooling the nodes shared by everybody are the transition matrix
-    ``P`` and, when it is estimated, the initial distribution ``pi0``; under
-    full pooling every node is shared. Under partial pooling the pooled
-    parameters are judged per person, and the population nodes and the
-    parameters kept global as group-level nodes. A transition matrix per
-    person (``--transitions logistic-normal``) is judged per person under
-    every pooling, with its population nodes at the group level. A fixed
-    parameter has no node.
-    """
-    # A transition matrix per person, (chain, draw, N, K, K), is judged per
-    # person, and its population nodes as group-level nodes; so is a pi0 per
-    # person (the stationary start of each person's P).
-    person_P = "P" in posterior and posterior["P"].ndim == 5
-    shared = [] if person_P else ["P"]
-    if "pi0" in posterior and not person_P:
-        shared.append("pi0")
-    person_shared = ["P"] if person_P else []
-    params = [p for p in ("v", "a", "z", "t") if p in posterior]
-    population = [n for n in _POPULATION_NODES if n in posterior]
-    if pooling == "none":
-        return population + shared, params + person_shared
-    if pooling == "partial":
-        pooled = list(pooled or [])
-        kept_global = [p for p in params if p not in pooled]
-        person = [p for p in params if p in pooled] + person_shared
-        return population + kept_global + shared, person
-    return population + params + shared, person_shared
 
 
 def _chain_regime_probs(model, idata, n_draws: int, seed: int) -> np.ndarray:
@@ -404,12 +363,12 @@ def _tag(args: argparse.Namespace, seed: int) -> str:
 
 def _judge(model, idata, truth, args, seed) -> tuple[dict, dict, list]:
     """Return the gate report, the regime recovery and the regime paths."""
-    from hssm.hmm._recovery import gate_report
+    from hssm.hmm._recovery import gate_report, judged_nodes
 
     t0 = time.time()
     probs = _chain_regime_probs(model, idata, args.regime_draws, seed)
     regime = _regime_recovery(probs, truth, time.time() - t0)
-    group_vars, person_vars = _nodes(
+    group_vars, person_vars = judged_nodes(
         args.pooling, idata["posterior"].to_dataset(), getattr(args, "pooled", None)
     )
     report = gate_report(
@@ -429,7 +388,7 @@ def _pooling(args: argparse.Namespace) -> Any:
     from hssm.hmm import PartialPooling
 
     return PartialPooling(
-        params=tuple(args.pooled), gap=getattr(args, "gap", None) or "lognormal"
+        params=tuple(args.pooled), gap=getattr(args, "gap", None) or "truncated"
     )
 
 
@@ -940,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--gap",
-        choices=["lognormal", "halfnormal", "softplus"],
+        choices=["truncated", "lognormal", "halfnormal", "softplus"],
         default=FIT_SETTINGS["gap"],
         help="With --pooling partial: the distribution of v's gaps and a's shift.",
     )
