@@ -103,6 +103,38 @@ jobs:
           done
           exit $EXIT_CODE
 
+  # The eLife paper's companion notebooks (paper/, marimo). Running them here
+  # puts them on the weekly drift schedule, so an API change that breaks a
+  # printed listing files the drift issue instead of surfacing in a reader's
+  # hands. The notebooks run their listings as printed (about 40 minutes in all).
+  check_paper_notebooks:
+    runs-on: ubuntu-latest
+    if: ${{ inputs.notebook_path == '' && ! contains(github.event.head_commit.message, '[skip fast tests]') }}
+    name: Check paper notebooks
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup environment
+        uses: ./.github/setup-env-notebooks
+        with:
+          python-version: "3.13"
+
+      - name: Run paper notebooks
+        env:
+          MPLBACKEND: Agg
+        run: |
+          EXIT_CODE=0
+          for notebook in paper/[0-9]*.py paper/benchmark/fit_times.py paper/benchmark/logp_sweep.py; do
+            echo "Running $notebook"
+            if ! uv run --group notebook python "$notebook"; then
+              echo "::error::Failed to run paper notebook: $notebook"
+              EXIT_CODE=1
+            fi
+          done
+          exit $EXIT_CODE
+
   check_target_notebook:
     runs-on: ubuntu-latest
     if: ${{ inputs.notebook_path != '' && ! contains(github.event.head_commit.message, '[skip fast tests]') }}
