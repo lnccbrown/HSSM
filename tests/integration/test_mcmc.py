@@ -9,6 +9,7 @@ checks that never depended on the sampler at all were lifted out into their own
 tests.
 """
 
+import warnings
 from copy import deepcopy
 
 import arviz as az
@@ -187,6 +188,55 @@ def test_default_sampler_resolution(
         sample(model, None, None)
 
     assert captured["inference_method"] == expected_sampler
+
+
+def test_nutpie_gets_init_auto(data_ddm, monkeypatch):
+    """`sampler="nutpie"` reaches bambi with `init="auto"` (#957).
+
+    nutpie ignores `init`, and PyMC warns on every call that sets it to anything
+    else; `test_nutpie_sampler` checks the warning by sampling, in the slow suite.
+    """
+    model = hssm.HSSM(data_ddm)
+
+    captured = {}
+
+    def fake_fit(**kwargs):
+        captured.update(kwargs)
+        raise _FitCalled
+
+    monkeypatch.setattr(model.model, "fit", fake_fit)
+
+    with pytest.raises(_FitCalled):
+        model.sample(sampler="nutpie")
+
+    assert captured["inference_method"] == "nutpie"
+    assert captured["init"] == "auto"
+
+
+@pytest.mark.slow
+def test_nutpie_sampler(data_ddm):
+    """`sampler="nutpie"` samples on nutpie (the `hssm[nutpie]` extra, #957).
+
+    nutpie ignores `init`, and PyMC warns on every call that sets it, so HSSM
+    leaves it at "auto" for nutpie: the warning is an error here.
+    """
+    model = hssm.HSSM(data_ddm)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=r".*is ignored by `nuts_sampler")
+        idata = model.sample(
+            sampler="nutpie",
+            cores=1,
+            chains=1,
+            tune=10,
+            draws=10,
+            random_seed=1,
+            progressbar=False,
+        )
+    assert idata.posterior.attrs["inference_library"] == "nutpie"
+    assert idata.posterior.sizes["draw"] == 10
+    for name in ("v", "a", "z", "t"):
+        assert np.isfinite(idata.posterior[name].values).all(), name
+    assert "log_likelihood" in idata
 
 
 @pytest.mark.parametrize("model_name", ["circular_diffusion", "lba4"])
