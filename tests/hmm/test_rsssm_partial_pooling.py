@@ -451,3 +451,85 @@ def test_fixed_p_outlier_vector_is_allowed(panel):
     model = _model(panel, p_outlier=[0.05, 0.05])
     assert "p_outlier" in model.list_params
     assert "p_outlier" not in {rv.name for rv in model.pymc_model.free_RVs}
+
+
+# ---------------------------------------------------------------------------
+# Pooled a, the same in every regime (PR 4)
+# ---------------------------------------------------------------------------
+
+
+def _pooled_va(data, **kwargs):
+    return _model(
+        data, switching=("v",), pooling=PartialPooling(params=("v", "a")), **kwargs
+    )
+
+
+def test_pooled_a_nodes_shapes_and_support(panel):
+    """Pooled a has one positive value per participant, through a log link."""
+    model = _pooled_va(panel)
+    shapes = {rv.name: tuple(rv.shape.eval()) for rv in model.pymc_model.free_RVs}
+    assert shapes["a_mu"] == () and shapes["a_sigma"] == ()
+    assert shapes["a_offset"] == (N_PEOPLE,)
+    assert "a" not in shapes
+    assert model._person_params == frozenset({"v", "a"})
+    assert "a" not in model._regime_params
+    point = model.pymc_model.initial_point()
+    point["a_offset"] = np.random.default_rng(0).normal(0.0, 3.0, N_PEOPLE)
+    point["a_mu"] = np.array(-2.0)
+    a = eval_at_point(model, model.pymc_model["a"], point)
+    assert a.shape == (N_PEOPLE,) and np.all(a > 0)
+    np.testing.assert_allclose(
+        np.log(a), -2.0 + hierarchy.INIT_SPREAD * point["a_offset"], rtol=1e-12
+    )
+
+
+def test_pooled_a_zero_offsets_match_pooled_v_with_global_a(panel):
+    """At zero offsets every participant has a = exp(a_mu): PR 3's model."""
+    pooled_va = _pooled_va(panel)
+    pooled_v = _model(panel, switching=("v",))
+    a_mu = np.log(1.1)
+    shared = {"z": 0.45, "t": 0.2, "P": P_FIXED}
+    values_va = _pooled_values(
+        pooled_va,
+        v_mu=0.3,
+        v_gap=1.2,
+        a_mu=a_mu,
+        a_sigma=0.4,
+        a_offset=np.zeros(N_PEOPLE),
+        **shared,
+    )
+    values_v = _pooled_values(pooled_v, v_mu=0.3, v_gap=1.2, a=1.1, **shared)
+    np.testing.assert_allclose(
+        _hmm_loglik(pooled_va, values_va), _hmm_loglik(pooled_v, values_v), rtol=1e-12
+    )
+
+
+def test_pooled_a_posthoc_matches_no_pooling(panel):
+    """Post-hoc functions read each participant's a from the posterior."""
+    pooled = _pooled_va(panel)
+    none = _model(panel, switching=("v",), pooling="none")
+    rng = np.random.default_rng(6)
+    idata = _posterior(pooled, rng)
+    post = idata["posterior"].to_dataset().drop_vars("a")
+    a = rng.uniform(0.7, 1.2, (2, 4, N_PEOPLE))
+    post["a"] = (("chain", "draw", "p"), a)
+    idata = xr.DataTree.from_dict({"posterior": post})
+    none_post = xr.Dataset(
+        {
+            "v": post["v"],
+            "a": post["a"],
+            "z": post["z"].expand_dims(p=N_PEOPLE, axis=2),
+            "t": post["t"].expand_dims(p=N_PEOPLE, axis=2),
+            "P": post["P"],
+        }
+    )
+    none_idata = xr.DataTree.from_dict({"posterior": none_post})
+    got = pooled.compute_log_likelihood(idata)["log_likelihood"]["obs"].values
+    want = none.compute_log_likelihood(none_idata)["log_likelihood"]["obs"].values
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+def test_pooled_and_switching_a_is_not_yet_supported(panel):
+    """`a` both switching and pooled raises until switching a is added."""
+    with pytest.raises(NotImplementedError, match="both switching and pooled"):
+        _model(panel, pooling=PartialPooling(params=("v", "a")))
