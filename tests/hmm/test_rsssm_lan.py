@@ -260,6 +260,8 @@ def test_fixed_pi0_reaches_the_forward_recursion(ddm_df):
 
     from hssm.hmm import ffbs
 
+    from .reference_v060 import forward_filter_np
+
     pi0 = np.array([0.85, 0.15])
     m = RSSSM(
         data=ddm_df,
@@ -275,11 +277,11 @@ def test_fixed_pi0_reaches_the_forward_recursion(ddm_df):
     params = [eval_at_point(m, m.pymc_model[name], ip).astype(float) for name in order]
     log_em = np.asarray(emission_fn(*params), dtype=float)[0]  # (T, K)
     log_P = np.log(eval_at_point(m, m.pymc_model["P"], ip).astype(float))
-    ref = float(logsumexp(ffbs._forward_filter(log_em, log_P, np.log(pi0))[-1]))
+    ref = float(logsumexp(forward_filter_np(log_em, log_P, np.log(pi0))[-1]))
     assert abs(potential - ref) < 1e-2
 
     uniform = float(
-        logsumexp(ffbs._forward_filter(log_em, log_P, np.log(np.full(2, 0.5)))[-1])
+        logsumexp(forward_filter_np(log_em, log_P, np.log(np.full(2, 0.5)))[-1])
     )
     assert abs(ref - uniform) > 0.05  # the check discriminates
 
