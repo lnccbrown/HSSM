@@ -12,10 +12,12 @@ the population nodes and a standard-normal offset (math doc §3.2).
 - ``a`` switching (K = 2): a baseline ``b(n)`` as above plus a centred shift,
   ``log a(n, k) = b(n) + c_k * s * d(n)`` with ``c = (-1/2, +1/2)``, the fixed
   direction ``s`` and a positive magnitude ``d(n)`` from the gap distribution.
+- ``z`` and ``t``, the same in every regime: ``logit z(n) = z_mu + z_sigma *
+  eps`` and ``log t(n) = t_mu + t_sigma * eps``.
 
 The per-participant values are exposed as ``pm.Deterministic`` nodes named
-after the parameter (``v``, ``a``), so the posterior holds them under the same
-names as under no pooling.
+after the parameter (``v``, ``a``, ``z``, ``t``), so the posterior holds them
+under the same names as under no pooling.
 """
 
 from __future__ import annotations
@@ -38,11 +40,18 @@ if TYPE_CHECKING:
 POOLABLE_SUPPORT: dict[str, tuple[float, float]] = {
     "v": (-np.inf, np.inf),
     "a": (0.0, np.inf),
+    "z": (0.0, 1.0),
+    "t": (0.0, np.inf),
 }
 
 #: Starting value of every spread between participants (the prototype's
 #: lesson against a degenerate mode with a runaway spread; math doc §6).
 INIT_SPREAD = 0.1
+
+#: Starting value of each participant's ``t``, as under no pooling (HSSM's
+#: ``INITVAL_SETTINGS``): below every response time, so no trial starts at the
+#: log-density floor.
+INIT_T = 0.025
 
 _HALF_NORMAL_MEAN = float(np.sqrt(2.0 / np.pi))
 # Gauss-Hermite rule for the population mean of a softplus-normal increment.
@@ -57,14 +66,19 @@ def _half_normal(sigma: float) -> dict[str, Any]:
     return {"name": "HalfNormal", "sigma": sigma}
 
 
-# Default priors (math doc §3.2), on the link scale.  The population mean of
-# log a is HSSM's HDDM group mean, Gamma(mean 1.5, sd 0.75), moment-matched
-# onto the log scale.
+# Default priors (math doc §3.2), on the link scale.  The population means of
+# a, z and t are HSSM's HDDM group priors moment-matched onto the link scale:
+# Gamma(mean 1.5, sd 0.75) for a, Beta(10, 10) for z and Gamma(mean 0.2,
+# sd 0.2) for t.
 _DEFAULT_PRIORS: dict[str, dict[str, Any]] = {
     "v_mu": _normal(0.0, 2.0),
     "v_sigma": _half_normal(0.4),
     "a_mu": _normal(0.294, 0.472),
     "a_sigma": _half_normal(0.3),
+    "z_mu": _normal(0.0, 0.458),
+    "z_sigma": _half_normal(0.5),
+    "t_mu": _normal(-1.956, 0.833),
+    "t_sigma": _half_normal(0.5),
 }
 
 # Priors of a positive increment's population, per distribution: v's gap
@@ -214,6 +228,15 @@ class PooledBuilder:
             if "a" in self.switching:
                 return self._make_switching_a(), True
             return self._make_shared("a", pt.exp), False
+        if name in ("z", "t") and name in self.switching:
+            raise NotImplementedError(
+                f"{name!r} is pooled the same in every regime only; drop it from "
+                "switching_params."
+            )
+        if name == "z":
+            return self._make_shared("z", pt.sigmoid), False
+        if name == "t":
+            return self._make_shared("t", pt.exp, init_mu=float(np.log(INIT_T))), False
         raise NotImplementedError(f"{name!r} cannot be pooled.")
 
     def _make_v(self) -> pt.TensorVariable:
