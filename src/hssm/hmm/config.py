@@ -40,6 +40,11 @@ if TYPE_CHECKING:
 _logger = logging.getLogger("hssm")
 
 
+def _and_join(names: list[str]) -> str:
+    """Join ``["v", "a", "z"]`` as ``"v, a and z"``."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 @dataclass
 class RSSSMConfig(BaseModelConfig):
     """Config for regime-switching sequential sampling models.
@@ -198,6 +203,75 @@ class RSSSMConfig(BaseModelConfig):
                 "length-K fixed value to make the regimes distinguishable.",
                 self.K,
             )
+
+    def warn_about_pooling(self, n_participants: int) -> None:
+        """Log the pooling choices that the recovery checks advise against.
+
+        A transition matrix per participant was validated only with every free
+        one of ``v``, ``a``, ``z`` and ``t`` partially pooled (math doc §9):
+        with fewer pooled, weakly identified participants made the sampler
+        diverge or a chain fit their regimes swapped, so this warns.  A free
+        parameter that ``PartialPooling`` leaves out is shared by all
+        participants, as documented; an info message names it, because the
+        shared value biases the pooled parameters when participants differ in
+        it.  ``RSSSM`` calls this once the data are known, as one participant
+        has nothing to pool.
+        """
+        per_person_p = isinstance(self.transition_prior, LogisticNormalTransitions)
+        partial = isinstance(self.pooling, PartialPooling)
+        if n_participants < 2 or not (per_person_p or partial):
+            return
+        pooled = self.pooling.params if isinstance(self.pooling, PartialPooling) else ()
+        left_out = [
+            name
+            for name in POOLABLE_SUPPORT
+            if self._is_poolable(name) and name not in pooled
+        ]
+        if not left_out:
+            return
+        names = _and_join(left_out)
+        if per_person_p:
+            _logger.warning(
+                "Each participant has their own transition matrix "
+                "(LogisticNormalTransitions), but %s %s not partially pooled. The "
+                "recovery checks validated a matrix per participant only with v, "
+                "a, z and t all pooled: without, a participant whose regimes are "
+                "hard to tell apart (a small gap in v, or a regime they rarely "
+                "visit) can make the sampler diverge, or a chain fit their regimes "
+                "swapped. Part 9 of the hierarchical RSSSM tutorial shows what "
+                "goes wrong.",
+                names,
+                "is" if len(left_out) == 1 else "are",
+            )
+        if partial:
+            _logger.info(
+                "PartialPooling leaves out %s, so all participants share %s. If "
+                "participants differ in %s, sharing biases the pooled parameters, "
+                "as Part 9 of the hierarchical RSSSM tutorial shows for t.",
+                names,
+                "it" if len(left_out) == 1 else "them",
+                names,
+            )
+
+    def _is_poolable(self, name: str) -> bool:
+        """Whether ``PartialPooling`` could pool ``name`` in this model.
+
+        True for a free parameter with the bounds its link maps the real line
+        onto, as :meth:`_validate_partial_pooling` requires, unless it switches
+        where pooling cannot follow: ``z`` and ``t`` never, ``a`` at K = 2 only.
+        """
+        bounds = (self.bounds or {}).get(name)
+        spec = self.param_specs.get(name)
+        switching = name in self.switching_params
+        return (
+            name in (self.list_params or [])
+            and bounds is not None
+            and tuple(float(b) for b in bounds) == POOLABLE_SUPPORT[name]
+            and not (is_fixed_scalar(spec) or is_fixed_vector(spec))
+            and not (
+                switching and (name in ("z", "t") or (name == "a" and self.K != 2))
+            )
+        )
 
     def _require_analytical_loglik(self, feature: str) -> None:
         """Raise unless the emission is analytical, for a hierarchical ``feature``.

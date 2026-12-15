@@ -114,7 +114,9 @@ class LogisticNormalTransitions:
     HalfNormal(1)``, which leaves room for stay probabilities that differ
     widely between participants (math doc §9).  ``priors`` replaces them by
     node name, as in :class:`PartialPooling`.  The posterior holds each
-    participant's ``P``, shape ``(N, K, K)``.  The spread starts at 0.1.
+    participant's ``P``, shape ``(N, K, K)``.  The spread starts at 0.1.  It
+    was validated with ``v``, ``a``, ``z`` and ``t`` all partially pooled, and
+    ``RSSSM`` warns when a free one of them is not.
 
     ``centered=True`` samples the switch logits themselves,
     ``l[n, j, k'] ~ Normal(switch_logit_mu[j, k'], switch_logit_sigma[j])``

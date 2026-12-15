@@ -418,6 +418,7 @@ class RSSSM(HSSMBase):
             self.n_participants,
             self.n_trials,
         ) = pad_and_align_to_T_max(self.data, participant_col, self.response)
+        cfg.warn_about_pooling(self.n_participants)
 
         # ===== resolve the emission distribution (L2) =====
         # The LAN backend="jax" path needs each per-row parameter broadcast to a
