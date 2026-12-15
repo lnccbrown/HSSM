@@ -42,6 +42,10 @@ def _float32():
     The expected values below are float32 ones. Setting floatX at import does
     not give the tests that precision: pytest imports every test module before
     the first test runs, and any earlier test can leave another floatX behind.
+
+    The likelihood values the tests make up are cast to floatX as well. A
+    float64 one makes the graph float64, and LOGP_LB in it is then float64 or
+    float32 depending on PyTensor's cast_policy (numpy+floatX from 3.4).
     """
     floatX = pytensor.config.floatX
     hssm.set_floatX("float32")
@@ -68,7 +72,7 @@ NDT_BOUNDS = {
 
 def _flat_logp(data, v, a, z, t, st):
     """Score every response 1.0, so only the guard's floor can change a value."""
-    return pt.ones_like(data[:, 0])
+    return pt.ones_like(data[:, 0], dtype=pytensor.config.floatX)
 
 
 def _ndt_grid_data():
@@ -395,7 +399,7 @@ def test_make_distribution_forwards_choice_only_to_generated_rv(monkeypatch, rv)
 
 def test_apply_param_bounds_to_loglik():
     """Tests the function in separation."""
-    logp = np.random.normal(size=1000)
+    logp = pm.pytensorf.floatX(np.random.normal(size=1000))
 
     list_params = ["param1", "param2"]
     bounds = {"param1": [-1.0, 1.0], "param2": [-1.0, 1.0]}
@@ -440,7 +444,7 @@ def test_make_distribution():
         """Make up a fake log likelihood function for this test only."""
         return data[:, 0] * param1 * param2
 
-    data = np.zeros((1000, 2))
+    data = pm.pytensorf.floatX(np.zeros((1000, 2)))
     data[:, 0] = np.random.normal(size=1000)
     bounds = {"param1": [-1.0, 1.0], "param2": [-1.0, 1.0]}
 
@@ -454,7 +458,7 @@ def test_make_distribution():
     scalar_in_bound = -0.5
     scalar_out_of_bound = 2.0
 
-    random_vector = np.random.uniform(-3, 3, size=1000)
+    random_vector = pm.pytensorf.floatX(np.random.uniform(-3, 3, size=1000))
     out_of_bound_indices = np.logical_or(random_vector <= -1.0, random_vector >= 1.0)
 
     np.testing.assert_array_equal(
@@ -488,7 +492,7 @@ def test_make_distribution_floors_at_t_without_declaration():
 
     def fake_logp_function(data, v, a, z, t, st):
         """Make up a fake log likelihood function for this test only."""
-        return np.ones(data.shape[0])
+        return pm.pytensorf.floatX(np.ones(data.shape[0]))
 
     rt = np.array([0.2, 0.3, 0.31, 0.4, 0.5, 0.6])
     data = np.column_stack([rt, np.ones(rt.size)])
@@ -647,7 +651,7 @@ def test_ensure_positive_ndt(edge, trialwise):
     """
     rt = np.array([0.1, 0.25, 0.29, 0.31, 0.4, 0.49, 0.51, 0.6, 1.0, -999.0, edge])
     data = np.column_stack([rt, np.ones(rt.size)])
-    logp = np.arange(1.0, rt.size + 1.0)
+    logp = pm.pytensorf.floatX(np.arange(1.0, rt.size + 1.0))
 
     lower_edge = pt.as_tensor_variable(
         pm.pytensorf.floatX(np.full(rt.size, edge) if trialwise else edge)
@@ -971,16 +975,17 @@ def test_make_distribution_for_supported_model_forwards_ndt_edge_shift(
 def test_full_ddm_keeps_likelihood_for_rt_below_t():
     """full_ddm returns hddm_wfpt's own log-likelihood on both sides of t.
 
-    hddm_wfpt reads st as the full width, so it assigns real density to response
-    times in (t - st / 2, t]. A guard that floors every rt <= t replaces that
-    density with LOGP_LB; the t - st / 2 edge that full_ddm's config declares
-    must leave it untouched. The response times run from below t - st to above
-    t, so they cover the band the guard floors, the band hddm_wfpt itself scores
-    as zero density, and the band it does not.
+    st is the half-width of the non-decision-time distribution, so the
+    likelihood assigns real density to response times in (t - st, t]. A guard
+    that floors every rt <= t replaces that density with LOGP_LB; the t - st
+    edge that full_ddm's config declares must leave it untouched. The response
+    times run from below t - st to above t, so they cover the band the guard
+    floors, which hddm_wfpt itself scores as zero density, and the band it does
+    not.
     """
     # v, a, z, t, sz, sv, st. Cast once so that both sides see the same values
     # whichever floatX is in effect.
-    params = pm.pytensorf.floatX([1.0, 1.0, 0.5, 0.4, 0.1, 0.3, 0.3])
+    params = pm.pytensorf.floatX([1.0, 1.0, 0.5, 0.4, 0.05, 0.3, 0.15])
     rt = np.linspace(0.06, 0.46, 21)
     data = pm.pytensorf.floatX(np.column_stack([rt, np.ones_like(rt)]))
 
