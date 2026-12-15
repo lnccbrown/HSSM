@@ -19,6 +19,7 @@ from ssms.basic_simulators.simulator import simulator
 
 # Original model cartoon plot from gui
 from ..defaults import SupportedModels, default_model_config
+from ..simulator import ssms_model_name
 from .predictive import _legend_order, _process_colors, _process_lines
 from .theme import targets_axes, themed
 from .utils import (
@@ -1309,7 +1310,7 @@ def plot_func_model(
         # them on that one trial along with the geometry.
         theta_ref = _reduce_theta(theta_mean, obs)
         sim_out = simulator(
-            model=model_name,
+            model=ssms_model_name(model_name),
             theta=theta_mean.values if obs is None else theta_ref.values,
             n_samples=n_reps,
             no_noise=False,
@@ -1324,7 +1325,7 @@ def plot_func_model(
         # vector (the trial mean by default, trial `obs` when given), so
         # boundary, drift, ndt, and starting point agree by construction.
         sim_out_no_noise = simulator(
-            model=model_name,
+            model=ssms_model_name(model_name),
             theta=theta_ref.values,
             n_samples=1,
             no_noise=True,
@@ -1343,7 +1344,7 @@ def plot_func_model(
             # geometry element of a draw consistent and comparable with the
             # reference geometry.
             posterior_pred_no_noise[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=theta_draws.iloc[[i]].values,
                 n_samples=1,
                 no_noise=True,
@@ -1354,7 +1355,7 @@ def plot_func_model(
 
             # Simulate model: posterior samples
             posterior_pred_sims[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=(
                     theta_samples.loc[(chain, draw), :].values
                     if obs is None
@@ -1385,7 +1386,7 @@ def plot_func_model(
             raise ValueError("No theta values provided but n_trajectories is > 0")
         for i in range(n_trajectories):
             sim_out_traj[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=theta_traj.values,
                 n_samples=1,
                 no_noise=False,
@@ -2786,7 +2787,7 @@ def plot_func_model_n(
         # one trial when obs= is given; geometry always from the reduced θ.
         theta_ref = _reduce_theta(theta_mean, obs)
         sim_out = simulator(
-            model=model_name,
+            model=ssms_model_name(model_name),
             theta=theta_mean.values if obs is None else theta_ref.values,
             n_samples=n_reps,
             no_noise=False,
@@ -2796,7 +2797,7 @@ def plot_func_model_n(
         )
 
         sim_out_no_noise = simulator(
-            model=model_name,
+            model=ssms_model_name(model_name),
             theta=theta_ref.values,
             n_samples=1,
             no_noise=True,
@@ -2814,7 +2815,7 @@ def plot_func_model_n(
             # Simulate model: no noise
             # One reduced θ per (chain, draw); see plot_func_model.
             posterior_pred_no_noise[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=theta_draws.iloc[[i]].values,
                 n_samples=1,
                 no_noise=True,
@@ -2827,7 +2828,7 @@ def plot_func_model_n(
             # here (n_samples=1), so the per-choice bands summarized
             # single-rep, near-degenerate histograms.
             posterior_pred_sims[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=(
                     theta_samples.loc[(chain, draw), :].values
                     if obs is None
@@ -2853,7 +2854,7 @@ def plot_func_model_n(
             raise ValueError("No theta values provided but n_trajectories is > 0")
         for i in range(n_trajectories):
             sim_out_traj[i] = simulator(
-                model=model_name,
+                model=ssms_model_name(model_name),
                 theta=theta_traj.values,
                 n_samples=1,
                 no_noise=False,

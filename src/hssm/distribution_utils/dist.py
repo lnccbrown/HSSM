@@ -977,7 +977,7 @@ def make_distribution(
 
 def make_distribution_for_supported_model(
     model: SupportedModels,
-    loglik_kind: LoglikKind = "analytical",
+    loglik_kind: LoglikKind | None = None,
     backend: Literal["pytensor", "jax", "other"] = "pytensor",
     reg_params: list[str] | None = None,
     lapse: bmb.Prior | None = None,
@@ -994,7 +994,8 @@ def make_distribution_for_supported_model(
         The name of the supported model.
     loglik_kind: optional
         The kind of the log-likelihood for the model. Must be one of "analytical",
-        "approx_differentiable", or "blackbox". Defaults to "analytical".
+        "approx_differentiable", or "blackbox". Defaults to the first kind the
+        model's config lists, as in `HSSM`.
     backend : optional
         The backend to use for the log-likelihood function. Must be one of "pytensor",
         "jax", or "other". Defaults to "pytensor".
@@ -1006,14 +1007,18 @@ def make_distribution_for_supported_model(
     is_choice_only : optional
         Whether the model is a choice-only model.
     """
+    # Lazy imports to avoid circular imports
+    from ..config import Config
+    from ..modelconfig import DEPRECATED_MODEL_NAMES
+
     supported_models = get_args(SupportedModels)
-    if model not in supported_models:
+    if DEPRECATED_MODEL_NAMES.get(model, model) not in supported_models:
         raise ValueError(f"`model` must be one of {supported_models}, but got {model}.")
 
     # Build loglik callable
-    # Lazy import to avoid circular imports
-    from ..config import Config
 
+    # As in HSSM: a deprecated name resolves to the current one with its kind, and
+    # without a kind the model's default one is used.
     config = Config.from_defaults(model, loglik_kind)
     params_is_reg = (
         None
@@ -1022,14 +1027,15 @@ def make_distribution_for_supported_model(
     )
     likelihood_callable = make_likelihood_callable(
         loglik=config.loglik,
-        loglik_kind=loglik_kind,
+        loglik_kind=cast("LoglikKind", config.loglik_kind),
         backend=backend,
         params_is_reg=params_is_reg,
     )
 
     # Build pm.Distribution
     return make_distribution(
-        rv=model,
+        # The simulator the likelihood's config names, as in HSSM.
+        rv=config.rv or config.model_name,
         loglik=likelihood_callable,
         list_params=config.list_params,
         bounds=config.bounds,
