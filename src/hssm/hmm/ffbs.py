@@ -40,7 +40,12 @@ from scipy.special import softmax
 from .likelihoods.builder import build_log_emission
 from .likelihoods.forward import forward_filter
 from .rsssm import _is_fixed_scalar
-from .specs import DirichletInitialDistribution, NoPooling
+from .specs import (
+    DirichletInitialDistribution,
+    NoPooling,
+    StationaryInitialDistribution,
+)
+from .utils import log_stationary_distribution
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -138,14 +143,33 @@ def _draw_param_value(model: RSSSM, name: str, posterior, chain: int, draw: int)
 
 
 def _log_pi0_for_draw(model: RSSSM, posterior, chain: int, draw: int) -> np.ndarray:
-    """Log initial-state distribution for one draw.
+    """Log initial-state distribution for one draw: ``(K,)`` or ``(N, K)``.
 
-    Uses the posterior ``pi0`` when it is estimable, otherwise the fixed config
-    vector — FFBS must use the same ``pi0`` the model was fit with (a hardcoded
-    uniform would be inconsistent with an estimable or fixed-non-uniform pi0).
+    Uses the posterior ``pi0`` when it is estimable, the stationary
+    distribution of the draw's ``P`` under ``initial_distribution=
+    "stationary"`` (one per participant when ``P`` is per participant), and
+    otherwise the fixed config vector — FFBS must use the same ``pi0`` the
+    model was fit with (a hardcoded uniform would be inconsistent with an
+    estimable or fixed-non-uniform pi0).
     """
     K = model.K
     init = model.model_config.initial_distribution
+    if isinstance(init, StationaryInitialDistribution):
+        # Recomputed from P, on logs as the sampler did, rather than read from
+        # the `pi0` deterministic, which a posterior built or subset by hand
+        # may lack.  `_log_P_for_draw` checks P's shape and floors an exact-zero
+        # transition at 1e-300, as the filter takes it, so a chain with a
+        # regime that is never left still has a finite stationary distribution.
+        log_pi0 = log_stationary_distribution(
+            _log_P_for_draw(model, posterior, chain, draw)
+        )
+        if not np.all(np.isfinite(log_pi0)):
+            raise ValueError(
+                f"The stationary distribution of `P` at chain {chain}, draw "
+                f"{draw} is not finite: {np.exp(log_pi0)}.  `P` must hold "
+                "finite, non-negative rows that sum to 1."
+            )
+        return log_pi0
     if isinstance(init, DirichletInitialDistribution):
         pi0 = np.asarray(posterior["pi0"].values[chain, draw], dtype=float)
     else:

@@ -28,36 +28,21 @@ from hssm import RSSSM
 from hssm.hmm import ffbs
 from hssm.hmm.likelihoods import builder
 from hssm.hmm.likelihoods.forward import forward_filter, forward_log_marginal
-from hssm.hmm.specs import NoPooling
 
 from . import reference_v060 as v060
-from .conftest import compiled_mode, make_panel
+from .conftest import compiled_mode, make_panel, python_vm
+from .conftest import hand_built_posterior as _posterior
+from .conftest import ragged_panel as _ragged_panel
+from .conftest import random_stochastic as _random_stochastic
+
+# Float64 is the precision the tolerances assume; the float32 cases set float32
+# themselves.
+pytestmark = pytest.mark.usefixtures("pin_float64")
 
 K = 2
 
 
-@pytest.fixture(autouse=True)
-def _float64():
-    """Run each test in float64, the precision its tolerances assume, then restore.
-
-    Other test modules call ``hssm.set_floatX("float32")`` when they are
-    imported, so without this the precision would depend on which modules the
-    worker collected.  The float32 parity cases set float32 themselves.
-    """
-    prev_floatx, prev_x64 = pytensor.config.floatX, jax.config.jax_enable_x64
-    pytensor.config.floatX = "float64"
-    jax.config.update("jax_enable_x64", True)
-    yield
-    pytensor.config.floatX = prev_floatx
-    jax.config.update("jax_enable_x64", prev_x64)
-
-
 _PRECISIONS = pytest.mark.parametrize("float_x", ["float64", "float32"])
-
-
-def _random_stochastic(rng, shape):
-    raw = rng.uniform(0.05, 1.0, size=shape)
-    return raw / raw.sum(axis=-1, keepdims=True)
 
 
 def _ragged_mask(N, T):
@@ -176,6 +161,7 @@ def _value_and_grads(marginal, wrt):
     return [marginal, *pytensor.grad(marginal, wrt)]
 
 
+@pytest.mark.slow
 def test_global_P_as_1KK_is_bit_identical_to_v060():
     """The forward pass with P as (1, K, K) is 0.6.0's, value and gradient.
 
@@ -251,15 +237,7 @@ def _points(model, seed):
     return [ip, moved]
 
 
-def _ragged_panel():
-    panel = make_panel(3, 30)
-    # Participant 1 keeps 20 of its 30 trials.
-    drop = (panel["participant_id"] == 1) & (
-        panel.groupby("participant_id").cumcount() >= 20
-    )
-    return panel[~drop].reset_index(drop=True)
-
-
+@pytest.mark.slow
 @_PRECISIONS
 @pytest.mark.parametrize("pooling", ["full", "none"])
 def test_rsssm_logp_and_gradient_are_bit_identical_to_v060(
@@ -299,6 +277,7 @@ def test_rsssm_logp_and_gradient_are_bit_identical_to_v060(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_per_person_P_matches_per_person_runs():
     """With (N, K, K) P and (N, K) pi0, each participant gets their own run.
 
@@ -331,9 +310,10 @@ def test_per_person_P_matches_per_person_runs():
     pi01 = pt.tensor("pi01", shape=(K,), dtype="float64")
     m1 = pt.tensor("mask1", shape=(1, T), dtype="float64")
     single = v060.forward_log_marginal(log_em1, pt.log(P1), pt.log(pi01), m1)
-    single_fn = pytensor.function(
-        [log_em1, P1, pi01, m1], _value_and_grads(single, [log_em1, P1, pi01])
-    )
+    with python_vm():
+        single_fn = pytensor.function(
+            [log_em1, P1, pi01, m1], _value_and_grads(single, [log_em1, P1, pi01])
+        )
     runs = [single_fn(em[n : n + 1], Ps[n], pi0s[n], mask[n : n + 1]) for n in range(N)]
 
     # assert_allclose treats NaN == NaN; require finite numbers first.
@@ -377,31 +357,6 @@ def test_forward_filter_terms_per_person():
 # ---------------------------------------------------------------------------
 # The batched per-trial log-likelihood and FFBS match 0.6.0's NumPy loops
 # ---------------------------------------------------------------------------
-
-
-def _posterior(model, *, n_chains=2, n_draws=6, per_person_P=False, seed=5):
-    """A hand-built posterior for a v-switching DDM in ``model``'s pooling."""
-    rng = np.random.default_rng(seed)
-    N = model.n_participants
-    lead = (n_chains, n_draws)
-    no_pooling = isinstance(model.model_config.pooling, NoPooling)
-    person = (N,) if no_pooling else ()
-    dims = ("p",) if no_pooling else ()
-    v = np.sort(rng.normal(0.5, 0.8, size=lead + person + (K,)), axis=-1)
-    data = {
-        "v": (("chain", "draw", *dims, "v_dim"), v),
-        "a": (("chain", "draw", *dims), rng.uniform(0.7, 1.1, lead + person)),
-        "z": (("chain", "draw", *dims), rng.uniform(0.4, 0.6, lead + person)),
-        "t": (("chain", "draw", *dims), rng.uniform(0.05, 0.15, lead + person)),
-    }
-    if per_person_P:
-        P = _random_stochastic(rng, lead + (N, K, K))
-        data["P"] = (("chain", "draw", "p", "P_dim_0", "P_dim_1"), P)
-    else:
-        P = _random_stochastic(rng, lead + (K, K))
-        data["P"] = (("chain", "draw", "P_dim_0", "P_dim_1"), P)
-    coords = {"chain": np.arange(n_chains), "draw": np.arange(n_draws)}
-    return xr.DataTree.from_dict({"posterior": xr.Dataset(data, coords=coords)})
 
 
 def _single_participant_model():
@@ -558,7 +513,7 @@ def test_filter_stays_float64_under_jax_mode_without_x64():
         mask,
     )
     want = ffbs._compile_filter_fn(K, T, with_alpha=True)(*args)
-    jax.config.update("jax_enable_x64", False)  # `_float64` restores it
+    jax.config.update("jax_enable_x64", False)  # `pin_float64` restores it
     with pytensor.config.change_flags(mode="JAX"):
         got = ffbs._compile_filter_fn(K, T, with_alpha=True)(*args)
     for g, w in zip(got, want):

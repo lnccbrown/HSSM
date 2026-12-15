@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
+
+import jax
 import numpy as np
 import pandas as pd
 import pymc as pm
 import pytensor
 import pytensor.tensor as pt
 import pytest
+import xarray as xr
 
 import hssm
+from hssm.hmm._recovery import convergence_report, recovery_report
+from hssm.hmm.specs import NoPooling
 from hssm.likelihoods import DDM
 
 # Tutorial ground truth (docs/tutorials/hmm_ddm_regime_switching.ipynb).
@@ -19,6 +26,8 @@ TUTORIAL_TRUE_PARAMS = {
 }
 TUTORIAL_P = np.array([[0.95, 0.05], [0.10, 0.90]])
 TUTORIAL_PI0 = np.array([0.8, 0.2])
+
+_log = logging.getLogger(__name__)
 
 # PyTensor's own mode and C++ compiler, read before `_python_vm` overrides them.
 _COMPILED_FLAGS = {"mode": pytensor.config.mode, "cxx": pytensor.config.cxx}
@@ -199,3 +208,153 @@ def make_panel(n_participants, t_each, seed=0, theta=None):
         sub["participant_id"] = p
         frames.append(sub)
     return pd.concat(frames, ignore_index=True)
+
+
+@contextlib.contextmanager
+def _float64():
+    """Set PyTensor's floatX to float64 and turn on JAX's x64, then restore both.
+
+    Unlike ``hssm.set_floatX``, it writes no environment variables, so nothing
+    it sets outlives the block.
+    """
+    prev_floatx, prev_x64 = pytensor.config.floatX, jax.config.jax_enable_x64
+    pytensor.config.floatX = "float64"
+    jax.config.update("jax_enable_x64", True)
+    try:
+        yield
+    finally:
+        pytensor.config.floatX = prev_floatx
+        jax.config.update("jax_enable_x64", prev_x64)
+
+
+@pytest.fixture
+def pin_float64():
+    """Run a test in float64, the precision its tolerances assume, then restore.
+
+    Other test modules call ``hssm.set_floatX("float32")`` when they are
+    imported, so without this the precision would depend on which modules the
+    worker collected.  A module opts in with ``pytestmark =
+    pytest.mark.usefixtures("pin_float64")``; a float32 case inside it sets
+    float32 itself, with ``pytensor.config.change_flags(floatX="float32")``,
+    which restores everything it changes (``hssm.set_floatX`` also writes
+    environment variables that outlive the test).
+    """
+    with _float64():
+        yield
+
+
+@pytest.fixture(scope="module")
+def pin_float64_module():
+    """Pin float64 as :func:`pin_float64` does, until the module's last test.
+
+    For a module-scoped fixture that fits a model, which pytest sets up before
+    any function-scoped fixture, so before :func:`pin_float64`: the fit fixture
+    requests this one.
+    """
+    with _float64():
+        yield
+
+
+def assert_loose_recovery(idata, truth, max_rmse, group_vars, person_vars):
+    """Assert the slow tests' loose recovery (design §11.2) on ``max_rmse``'s blocks.
+
+    In each block: at least half the true values inside their equal-tailed 90%
+    intervals and a posterior-mean RMSE below the block's bound.  Every R-hat of
+    ``group_vars`` and ``person_vars`` must be below 1.1.  Logs the coverage
+    counts, RMSEs, divergences and largest R-hats, and returns the recovery and
+    convergence reports.
+    """
+    rec = recovery_report(idata, truth, blocks=tuple(max_rmse))
+    counts = {
+        name: (f"{b['n_covered']}/{b['n_values']}", round(b["rmse"], 3))
+        for name, b in rec.items()
+    }
+    conv = convergence_report(idata, group_vars, person_vars)
+    _log.info(
+        "coverage and RMSE %s; divergences %d; max R-hat group %.3f, person %.3f",
+        counts,
+        conv["divergences"],
+        conv["group"]["max_rhat"],
+        conv["person"]["max_rhat"],
+    )
+    for name, bound in max_rmse.items():
+        assert rec[name]["n_covered"] >= rec[name]["n_values"] / 2, counts
+        assert rec[name]["rmse"] < bound, counts
+    for level in ("group", "person"):
+        assert conv[level]["max_rhat"] < 1.1, conv[level]["worst"]
+    return rec, conv
+
+
+def fit_like(draws: dict, divergences=0, n_chains=4, n_draws=500):
+    """A DataTree with the given posterior draws and a diverging stat.
+
+    Each value of ``draws`` is ``(chain, draw, ...)``.  The first ``divergences``
+    draws, counting chain by chain, are marked diverging.
+    """
+    data_vars = {}
+    for name, value in draws.items():
+        dims = ("chain", "draw", *(f"{name}_dim_{i}" for i in range(value.ndim - 2)))
+        data_vars[name] = (dims, value)
+    diverging = np.zeros((n_chains, n_draws), dtype=bool)
+    diverging.flat[:divergences] = True
+    return xr.DataTree.from_dict(
+        {
+            "posterior": xr.Dataset(data_vars),
+            "sample_stats": xr.Dataset({"diverging": (("chain", "draw"), diverging)}),
+        }
+    )
+
+
+def draws_around(truth_value, sd, rng, n_chains=4, n_draws=500, shift=0.0):
+    """Fake draws ``(n_chains, n_draws, ...)``: the value plus ``shift`` plus noise.
+
+    The noise is normal with SD ``sd``, from one call to ``rng``.
+    """
+    value = np.asarray(truth_value, dtype=float)
+    noise = rng.standard_normal((n_chains, n_draws, *value.shape))
+    return value + shift + sd * noise
+
+
+def random_stochastic(rng, shape):
+    """Random row-stochastic arrays of ``shape``, entries bounded away from 0."""
+    raw = rng.uniform(0.05, 1.0, size=shape)
+    return raw / raw.sum(axis=-1, keepdims=True)
+
+
+def ragged_panel():
+    """Three participants of DDM data, with 30, 20 and 30 trials."""
+    panel = make_panel(3, 30)
+    # Participant 1 keeps 20 of its 30 trials.
+    drop = (panel["participant_id"] == 1) & (
+        panel.groupby("participant_id").cumcount() >= 20
+    )
+    return panel[~drop].reset_index(drop=True)
+
+
+def hand_built_posterior(model, *, n_chains=2, n_draws=6, per_person_P=False, seed=5):
+    """A hand-built posterior for a v-switching DDM, in ``model``'s pooling and K.
+
+    ``P`` is global, ``(chain, draw, K, K)``, or with ``per_person_P`` one per
+    participant, ``(chain, draw, N, K, K)``.
+    """
+    rng = np.random.default_rng(seed)
+    K, N = model.K, model.n_participants
+    lead = (n_chains, n_draws)
+    no_pooling = isinstance(model.model_config.pooling, NoPooling)
+    person = (N,) if no_pooling else ()
+    dims = ("p",) if no_pooling else ()
+    v = np.sort(rng.normal(0.5, 0.8, size=lead + person + (K,)), axis=-1)
+    data = {
+        "v": (("chain", "draw", *dims, "v_dim"), v),
+        "a": (("chain", "draw", *dims), rng.uniform(0.7, 1.1, lead + person)),
+        "z": (("chain", "draw", *dims), rng.uniform(0.4, 0.6, lead + person)),
+        "t": (("chain", "draw", *dims), rng.uniform(0.05, 0.15, lead + person)),
+    }
+    if per_person_P:
+        P = random_stochastic(rng, lead + (N, K, K))
+        data["P"] = (("chain", "draw", "p", "P_dim_0", "P_dim_1"), P)
+    else:
+        P = random_stochastic(rng, lead + (K, K))
+        data["P"] = (("chain", "draw", "P_dim_0", "P_dim_1"), P)
+    coords = {"chain": np.arange(n_chains), "draw": np.arange(n_draws)}
+    return xr.DataTree.from_dict({"posterior": xr.Dataset(data, coords=coords)})
