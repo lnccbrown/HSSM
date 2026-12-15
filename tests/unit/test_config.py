@@ -126,7 +126,7 @@ def test_from_defaults_reads_ndt_edge_shift():
         "blackbox"
     ]["ndt_edge_shift"]
 
-    assert config.ndt_edge_shift == {"param": "st", "scale": 0.5}
+    assert config.ndt_edge_shift == {"param": "st", "scale": 1.0}
     # Deep-copied with the rest of the entry, like default_priors and bounds.
     assert config.ndt_edge_shift is not registry_entry
 
@@ -136,10 +136,10 @@ def test_update_config_ndt_edge_shift_precedence():
     config = Config.from_defaults("full_ddm", "blackbox")
 
     config.update_config(ModelConfig())
-    assert config.ndt_edge_shift == {"param": "st", "scale": 0.5}
-
-    config.update_config(ModelConfig(ndt_edge_shift={"param": "st", "scale": 1.0}))
     assert config.ndt_edge_shift == {"param": "st", "scale": 1.0}
+
+    config.update_config(ModelConfig(ndt_edge_shift={"param": "st", "scale": 0.5}))
+    assert config.ndt_edge_shift == {"param": "st", "scale": 0.5}
 
 
 @pytest.mark.parametrize(
