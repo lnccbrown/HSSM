@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.7.1 (unreleased)
+
+This version includes the following changes:
+
+1. **A covariate with `_mean` in its name keeps its coefficient in the trace** (closes #1610). After sampling, HSSM removed every posterior variable whose name contains `_mean`. With a covariate such as `rt_mean`, the coefficient `v_rt_mean` was sampled but missing from `model.traces`, and `sample_posterior_predictive` then failed with `KeyError: 'v_rt_mean'`. The cleanup now removes only the parent parameter's `{parent}_mean` alias (e.g. `v_mean`). Models fitted with an affected covariate need to be sampled again to get the coefficient.
+
 ### 0.7.0
 
 This version includes the following changes:
