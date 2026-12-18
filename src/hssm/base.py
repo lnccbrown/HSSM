@@ -1095,10 +1095,12 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 if key_ in [var_.name for var_ in self.pymc_model.deterministics]
             )
         )
+        # Drop only bambi's exact `{parent}_mean` alias, not every name containing
+        # `_mean`, so a covariate like `rt_mean` keeps its coefficient (#1378).
         vars_to_keep_clean = [
             var_
             for var_ in vars_to_keep
-            if isinstance(var_, str) and "_mean" not in var_
+            if isinstance(var_, str) and var_ != f"{self._parent}_mean"
         ]
         dt["posterior"] = dt["posterior"].to_dataset()[vars_to_keep_clean]
 
