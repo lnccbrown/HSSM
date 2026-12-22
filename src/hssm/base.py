@@ -2536,7 +2536,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             return None
 
         # Set initial values for particular parameters
-        for name_, starting_value in self.pymc_model.initial_point().items():
+        initial_point = self.pymc_model.initial_point()
+        for name_, starting_value in initial_point.items():
             # strip name of `_log__` and `_interval__` suffixes
             name_tmp = name_.replace("_log__", "").replace("_interval__", "")
 
@@ -2579,6 +2580,27 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                     value = _clamp_default_initval_to_bounds(
                         value, name_tmp, param.bounds
                     )
+                    # Parameter bounds can be wider than the prior's support.
+                    # Evaluate any hyperpriors at PyMC's start, without drawing
+                    # random values while checking the candidate's density.
+                    logp = cast(
+                        "TensorVariable", pm.logp(self.pymc_model[name_tmp], value)
+                    )
+                    logp = self.pymc_model.replace_rvs_by_values([logp])[0]
+                    prior_logp = self.pymc_model.compile_fn(
+                        logp,
+                        inputs=self.pymc_model.value_vars,
+                        on_unused_input="ignore",
+                    )(initial_point)
+                    if not np.isfinite(prior_logp).all():
+                        _logger.info(
+                            "HSSM's default initial value %s for %s has non-finite "
+                            "prior log-density; keeping PyMC's initial value %s.",
+                            value,
+                            name_tmp,
+                            self._initvals[name_tmp],
+                        )
+                        continue
                 dtype = self._initvals[name_tmp].dtype
                 self._initvals[name_tmp] = np.array(value).astype(dtype)
 
