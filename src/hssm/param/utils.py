@@ -1,9 +1,14 @@
 """Utility functions for the parameter classes."""
 
 import logging
+from typing import TYPE_CHECKING, cast
 
 import bambi as bmb
 import numpy as np
+import pymc as pm
+
+if TYPE_CHECKING:
+    from pytensor.tensor.variable import TensorVariable
 
 _logger = logging.getLogger("hssm")
 
@@ -107,3 +112,36 @@ def _clamp_default_initval_to_bounds(
         clamped,
     )
     return clamped
+
+
+def _default_initval_within_support(
+    value: float,
+    name: str,
+    bounds: tuple[float, float] | None,
+    model: pm.Model,
+    fallback: np.ndarray,
+) -> float | np.ndarray:
+    """Clamp a natural-scale default, retaining PyMC's start outside prior support.
+
+    Parameter bounds may be wider than the prior's support. Only simple
+    parameters and identity-link intercepts use this check; other links keep
+    their link-space defaults, and user-supplied initial values are left alone.
+    Hyperparameters are evaluated at PyMC's initial point instead of drawing
+    from their priors while checking the candidate's density.
+    """
+    value = _clamp_default_initval_to_bounds(value, name, bounds)
+    logp = cast("TensorVariable", pm.logp(model[name], value))
+    logp = model.replace_rvs_by_values([logp])[0]
+    prior_logp = model.compile_fn(
+        logp, inputs=model.value_vars, on_unused_input="ignore"
+    )(model.initial_point())
+    if not np.isfinite(prior_logp).all():
+        _logger.info(
+            "HSSM's default initial value %s for %s has non-finite "
+            "prior log-density; keeping PyMC's initial value %s.",
+            value,
+            name,
+            fallback,
+        )
+        return fallback
+    return value
