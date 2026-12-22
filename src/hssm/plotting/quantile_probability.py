@@ -188,12 +188,23 @@ def _plot_quantile_probability_1D(
     """
     plot_data = _process_df_for_qp_plot(data, q, cond, correct, quantile_by)
     df_data = plot_data.loc[plot_data["observed"] == "observed", :]
+    # Each quantile line runs through its cells in a fixed order: by proportion, then
+    # error cells before correct ones (so tied proportions never interleave the two
+    # branches), then by rt. Seaborn keeps this order as given (sort=False).
+    df_data = df_data.sort_values(["proportion", "is_correct", "rt"], kind="stable")
 
     ax = kwargs.pop("ax", None) or plt.gca()
 
     # Seaborn outlines markers in white, which cuts the line around each marker and
-    # hides its step between conditions with nearly equal proportions
-    data_kwargs_default: dict[str, Any] = {"marker": "X", "markeredgewidth": 0}
+    # hides its step between conditions with nearly equal proportions. Cells that share
+    # a proportion (e.g. equal accuracy) must stay separate points, so the default mean
+    # aggregation is off (estimator=None, sort=False), which also drops the error band.
+    data_kwargs_default: dict[str, Any] = {
+        "marker": "X",
+        "markeredgewidth": 0,
+        "estimator": None,
+        "sort": False,
+    }
     if hue is not None:
         # Quantiles are ordered, so they take ordered colors, dark to light along the
         # wave. A `palette` in the kwargs or the dicts below replaces it. Levels a
