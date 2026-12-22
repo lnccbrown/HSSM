@@ -1,5 +1,9 @@
 # Changelog
 
+### Unreleased
+
+1. **Default start values respect the prior's support** (closes #449). When a shared default has non-finite prior log-density, HSSM keeps PyMC's initial value and logs the fallback. Bounded priors such as `t ~ Uniform(0.3, 0.7)` now sample instead of raising "Bad initial energy" under PyMC or freezing the NumPyro chain. This also applies to identity-link regression intercepts. Parameter bounds, prior truncation and user-supplied initial values are unchanged.
+
 ### 0.7.0
 
 This version includes the following changes:

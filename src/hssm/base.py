@@ -71,7 +71,7 @@ from .param.parameterization_check import (
     find_disconnected_free_rvs,
     raise_prior_compatibility_errors,
 )
-from .param.utils import _clamp_default_initval_to_bounds
+from .param.utils import _default_initval_within_support
 
 _logger = logging.getLogger("hssm")
 
@@ -2569,15 +2569,14 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                     )
                     continue
 
-                # Apply specific settings from initval_settings dictionary,
-                # clamped into the parameter's declared bounds (natural-scale
-                # values only; under any other link the value is link-space,
-                # whichever table it came from, and any user-supplied value
-                # was already skipped above).
                 value = initval_settings[param_link_setting][name_tmp]
                 if not param.is_regression or link_name == "identity":
-                    value = _clamp_default_initval_to_bounds(
-                        value, name_tmp, param.bounds
+                    value = _default_initval_within_support(
+                        value,
+                        name_tmp,
+                        param.bounds,
+                        self.pymc_model,
+                        self._initvals[name_tmp],
                     )
                 dtype = self._initvals[name_tmp].dtype
                 self._initvals[name_tmp] = np.array(value).astype(dtype)
