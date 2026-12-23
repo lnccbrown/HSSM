@@ -3,7 +3,6 @@
 import gc
 import logging
 import os
-from pathlib import Path
 
 import matplotlib as mpl
 
@@ -21,13 +20,17 @@ from ssms.basic_simulators.simulator import simulator
 from ssms.config import ModelConfigBuilder, get_model_registry, register_model_config
 
 import hssm
+from tests.trace_fixtures import (
+    FIXTURES,
+    build_cav_cartoon_model,
+    build_race_cartoon_model,
+)
 
 _memory_logger = logging.getLogger("hssm.tests.memory")
 
 MIB = 1024 * 1024
 _PSUTIL_AVAILABLE = True
 
-FIXTURES = Path(__file__).parent / "fixtures"
 # The participants the end-to-end cartoon tests keep (see the cartoon fixtures).
 CARTOON_PARTICIPANTS = [0, 1]
 
@@ -290,7 +293,7 @@ def _cartoon_data(data, stims, trials, by=()):
     return kept.groupby(cells, group_keys=False).head(trials).reset_index(drop=True)
 
 
-def _cartoon_posterior(path, stim_dim, stims):
+def _cartoon_posterior(path, stims):
     """Load a fitted posterior and keep the levels `_cartoon_data` keeps.
 
     `stims` are the non-reference levels of the stimulus term. The other
@@ -298,8 +301,8 @@ def _cartoon_posterior(path, stim_dim, stims):
     """
     posterior = az.from_netcdf(path)["posterior"].to_dataset()
     posterior = posterior.sel(
-        participant_id__factor_dim=[str(p) for p in CARTOON_PARTICIPANTS],
-        **{stim_dim: stims},
+        participant_id_dim=[str(p) for p in CARTOON_PARTICIPANTS],
+        stim_dim_reduced=stims,
     )
     return xr.DataTree.from_dict({"posterior": posterior})
 
@@ -313,32 +316,9 @@ def cartoon_test_data(cavanagh_test):
 @pytest.fixture
 def cav_model_cartoon(cartoon_test_data):
     """Return a Cavanagh model for cartoon plots."""
-    cav_model = hssm.HSSM(
-        model="ddm",
-        data=cartoon_test_data,
-        include=[
-            {
-                "name": "v",
-                "prior": {
-                    "Intercept": {"name": "Normal", "mu": 0.0, "sigma": 1.5},
-                },
-                "formula": "v ~ 1 + stim",
-                "link": "identity",
-            },
-            {
-                "name": "a",
-                "prior": {
-                    "Intercept": {"name": "Normal", "mu": 1.5, "sigma": 0.5},
-                },
-                "formula": "a ~ 1 + (1|participant_id)",
-                "link": "identity",
-            },
-        ],
-        p_outlier=0.00,
-    )
-
+    cav_model = build_cav_cartoon_model(cartoon_test_data)
     cav_model._inference_obj = _cartoon_posterior(
-        FIXTURES / "idata_cavanagh_cartoon.nc", "v_stim_dim", ["WL"]
+        FIXTURES / "idata_cavanagh_cartoon.nc", ["WL"]
     )
     return cav_model
 
@@ -361,10 +341,10 @@ def intercept_only_ddm_cartoon(cartoon_test_data):
     # without requiring actual MCMC sampling.
     posterior = xr.Dataset(
         {
-            "v_Intercept": (["chain", "draw"], np.array([[0.5, 0.6]])),
-            "a_Intercept": (["chain", "draw"], np.array([[1.4, 1.5]])),
-            "z_Intercept": (["chain", "draw"], np.array([[0.5, 0.5]])),
-            "t_Intercept": (["chain", "draw"], np.array([[0.3, 0.3]])),
+            "v": (["chain", "draw"], np.array([[0.5, 0.6]])),
+            "a": (["chain", "draw"], np.array([[1.4, 1.5]])),
+            "z": (["chain", "draw"], np.array([[0.5, 0.5]])),
+            "t": (["chain", "draw"], np.array([[0.3, 0.3]])),
         },
         coords={"chain": [0], "draw": [0, 1]},
     )
@@ -406,31 +386,9 @@ def race_model_cartoon():
     race_data = _cartoon_data(
         pd.read_csv(FIXTURES / "data_race.csv"), ["high", "low"], trials=20
     )
-    race_model = hssm.HSSM(
-        model="race_no_bias_angle_4",
-        data=race_data,
-        include=[
-            {
-                "name": "v0",
-                "prior": {
-                    "Intercept": {"name": "Normal", "mu": 0.0, "sigma": 1.5},
-                },
-                "formula": "v0 ~ 1 + stim",
-                "link": "identity",
-            },
-            {
-                "name": "a",
-                "prior": {
-                    "Intercept": {"name": "Normal", "mu": 1.5, "sigma": 0.5},
-                },
-                "formula": "a ~ 1 + (1|participant_id)",
-                "link": "identity",
-            },
-        ],
-        p_outlier=0.00,
-    )
+    race_model = build_race_cartoon_model(race_data)
     race_model._inference_obj = _cartoon_posterior(
-        FIXTURES / "test_idata_race.nc", "v0_stim_dim", ["low"]
+        FIXTURES / "test_idata_race.nc", ["low"]
     )
     return race_model
 

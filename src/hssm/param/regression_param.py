@@ -7,7 +7,7 @@ from typing import Any, Literal, cast
 import bambi as bmb
 import numpy as np
 import pandas as pd
-from bambi.utils import is_hsgp_term
+from bambi.terms.utils import is_hsgp_term
 from formulae import design_matrices, model_description
 from formulae.matrices import DesignMatrices
 
@@ -515,10 +515,10 @@ class RegressionParam(Param):
         formula = f"response ~ {rhs}"
         try:
             dm = design_matrices(formula, data=data, extra_namespace=extra_namespace)
-        except KeyError as e:
-            # formulae raises a bare KeyError for a term that names no column.
-            # Any other KeyError (e.g. from a function in extra_namespace)
-            # propagates unchanged.
+        except LookupError as e:
+            # formulae raises a bare lookup error (pandas' KeyError) for a term
+            # that names no column. Any other lookup error (e.g. from a function
+            # in extra_namespace) propagates unchanged.
             missing = e.args[0] if e.args else None
             if not (
                 isinstance(missing, str)

@@ -1,9 +1,8 @@
 """Structure-only tests for per-parameter centered/non-centered parameterization.
 
-A group-specific term is non-centered iff bambi emits a ``{label}_offset ~
-Normal(0, 1)`` free RV (and a ``Deterministic(label, offset * sigma)``); a
-centered term has a direct ``{label}`` group RV instead. We assert on the
-presence/absence of ``*_offset`` free RVs, so no sampling is required.
+A group-specific term is non-centered iff bambi samples its ``{label}`` RV
+through a ``LocScaleTransform`` (a standardized value); a centered term has no
+such transform. We assert on the transforms, so no sampling is required.
 
 These exercise per-parameter ``noncentered`` (bambi >= 0.19) end-to-end through
 HSSM.
@@ -13,6 +12,7 @@ import pytest
 
 import hssm
 from hssm import Prior
+from tests.helpers import noncentered_rvs
 
 hssm.set_floatX("float32")
 
@@ -20,14 +20,12 @@ GS = "1|participant_id"
 
 
 def _offset_params(model) -> set[str]:
-    """HSSM params whose group term carries a non-centered ``*_offset`` RV."""
-    # Offset RVs are named ``{param}_{group_term}_offset``; match the longest
-    # param prefix so names with underscores (e.g. ``rl_alpha``) are preserved.
+    """HSSM params whose group term is sampled non-centered."""
+    # Group RVs are named ``{param}_{group_term}``; match the longest param
+    # prefix so names with underscores (e.g. ``rl_alpha``) are preserved.
     params = sorted(model.list_params, key=len, reverse=True)
     result: set[str] = set()
-    for name in (rv.name for rv in model.pymc_model.free_RVs):
-        if not name.endswith("_offset"):
-            continue
+    for name in noncentered_rvs(model.pymc_model):
         for param in params:  # longest first
             if name.startswith(f"{param}_"):
                 result.add(param)
@@ -76,9 +74,15 @@ def test_model_level_dict_per_parameter(cavanagh_test):
 
 
 def test_unknown_dict_key_raises_at_construction(cavanagh_test):
-    """A typo'd component name fails loudly with the valid names listed."""
-    with pytest.raises(ValueError, match="[Uu]nknown component"):
+    """A typo'd parameter name fails loudly with the valid names listed.
+
+    The check itself lives in bambi, so assert on the behaviour (the bad key
+    and the valid names are both reported) rather than on bambi's wording.
+    """
+    with pytest.raises(ValueError, match=r"(?i)unknown.*nonexistent") as excinfo:
         _build(cavanagh_test, _hierarchical_v(), noncentered={"nonexistent": True})
+    for name in ("a", "t", "v", "z"):
+        assert repr(name) in str(excinfo.value)
 
 
 @pytest.mark.parametrize("flag, expect_offset", [(True, True), (False, False)])

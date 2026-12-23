@@ -6,11 +6,12 @@ import pytest
 import xarray as xr
 
 import hssm
+from tests.trace_fixtures import build_cav_reg_model
 
 hssm.set_floatX("float32")
 
 # Full-posterior cases run on a thinned copy of the cavanagh fixture: predicting
-# over all 500 draws dominated this file's runtime, and the assertions only check
+# over every draw dominated this file's runtime, and the assertions only check
 # draw counts. 20 draws still gives safe_mode two chunks of 10.
 THIN_DRAWS = 20
 
@@ -54,20 +55,7 @@ def test_sample_posterior_predictive(
     request, cavanagh_test, fixture, draws, safe_mode, inplace
 ):
     """Test sample_posterior_predictive method."""
-    model = hssm.HSSM(
-        data=cavanagh_test,
-        include=[
-            {
-                "name": "v",
-                "prior": {
-                    "Intercept": {"name": "Normal", "mu": 0.0, "sigma": 1.0},
-                    "theta": {"name": "Normal", "mu": 0.0, "sigma": 1.0},
-                },
-                "formula": "v ~ theta + (1|participant_id)",
-                "link": "identity",
-            },
-        ],
-    )  # Doesn't matter what model or data we use here
+    model = build_cav_reg_model(cavanagh_test)
     cav_dt = request.getfixturevalue(fixture)
     if "posterior_predictive" in cav_dt:
         del cav_dt["posterior_predictive"]
@@ -140,6 +128,8 @@ def test_sample_posterior_predictive_uses_attached_traces_for_response_params(
         return expected
 
     monkeypatch.setattr(model.model, "predict", fake_predict)
+    # the fake posterior only carries `v`; this test is about delegation
+    monkeypatch.setattr(model, "_check_posterior_has_free_rvs", lambda dt: None)
 
     result = model.sample_posterior_predictive(
         kind="response_params",
@@ -171,6 +161,8 @@ def test_sample_posterior_predictive_replaces_existing_group_inplace(
         dt["posterior_predictive"] = replacement
 
     monkeypatch.setattr(model.model, "predict", fake_predict)
+    # the fake posterior only carries `v`; this test is about delegation
+    monkeypatch.setattr(model, "_check_posterior_has_free_rvs", lambda dt: None)
 
     result = model.sample_posterior_predictive(
         dt=traces,
@@ -187,6 +179,158 @@ def test_sample_posterior_predictive_replaces_existing_group_inplace(
         np.array([[1.0, 2.0]]),
     )
     assert "pre-existing posterior_predictive group deleted" in caplog.text
+
+
+@pytest.fixture(scope="module")
+def fitted_ddm_reg(data_ddm_reg):
+    """Return a regression DDM together with a short trace it was fitted on."""
+    model = hssm.HSSM(data=data_ddm_reg, include=[{"name": "v", "formula": "v ~ x"}])
+    dt = model.sample(draws=10, tune=10, chains=1, cores=1, progressbar=False)
+    return model, dt
+
+
+@pytest.fixture
+def ddm_reg_dt(fitted_ddm_reg):
+    """Return a fresh copy of the fitted trace without a predictive group."""
+    _, dt = fitted_ddm_reg
+    dt = dt.copy()
+    if "posterior_predictive" in dt:
+        del dt["posterior_predictive"]
+    return dt
+
+
+N_NEW_OBS = 40
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("safe_mode", [True, False])
+@pytest.mark.parametrize("inplace", [True, False])
+def test_out_of_sample_prediction_lands_in_posterior_predictive(
+    fitted_ddm_reg, ddm_reg_dt, data_ddm_reg, safe_mode, inplace
+):
+    """Out-of-sample draws are exposed as ``posterior_predictive``, not ``predictions``.
+
+    bambi 0.20 routes ``Model.predict(data=...)`` to a ``predictions`` group (and
+    ``predictions_constant_data``). HSSM keeps its documented contract: the response
+    draws live in ``posterior_predictive`` with one ``__obs__`` per row of ``data``.
+    """
+    model, _ = fitted_ddm_reg
+    new_data = data_ddm_reg.iloc[:N_NEW_OBS].reset_index(drop=True)
+    posterior_vars = set(ddm_reg_dt["posterior"].to_dataset().data_vars)
+
+    result = model.sample_posterior_predictive(
+        dt=ddm_reg_dt, data=new_data, draws=5, safe_mode=safe_mode, inplace=inplace
+    )
+
+    if inplace:
+        assert result is None
+        out = ddm_reg_dt
+    else:
+        assert result is not None
+        assert "posterior_predictive" not in ddm_reg_dt
+        out = result
+
+    assert "predictions" not in out
+    assert "predictions_constant_data" not in out
+    pps = out["posterior_predictive"].to_dataset()
+    assert list(pps.data_vars) == ["rt,response"]
+    assert pps.sizes["__obs__"] == N_NEW_OBS
+    assert pps.sizes["draw"] == 5
+    # the posterior is left untouched: no trial-wise variables sized to `data`
+    assert set(out["posterior"].to_dataset().data_vars) == posterior_vars
+    assert out["posterior"].to_dataset().sizes["draw"] == 10
+
+
+@pytest.mark.slow
+def test_out_of_sample_prediction_replaces_stale_predictions_groups(
+    fitted_ddm_reg, ddm_reg_dt, data_ddm_reg
+):
+    """Left-over bambi ``predictions*`` groups on ``dt`` do not survive a new call."""
+    model, _ = fitted_ddm_reg
+    new_data = data_ddm_reg.iloc[:N_NEW_OBS].reset_index(drop=True)
+    stale = xr.Dataset({"stale": (("chain", "draw"), np.zeros((1, 1)))})
+    ddm_reg_dt["predictions"] = stale
+    ddm_reg_dt["predictions_constant_data"] = stale
+
+    model.sample_posterior_predictive(
+        dt=ddm_reg_dt, data=new_data, draws=2, safe_mode=False, inplace=True
+    )
+
+    assert "predictions" not in ddm_reg_dt
+    assert "predictions_constant_data" not in ddm_reg_dt
+    pps = ddm_reg_dt["posterior_predictive"].to_dataset()
+    assert pps.sizes["__obs__"] == N_NEW_OBS
+
+
+@pytest.mark.slow
+def test_in_sample_prediction_matches_out_of_sample_layout(
+    fitted_ddm_reg, ddm_reg_dt, data_ddm_reg
+):
+    """In- and out-of-sample results share the same group and variable layout."""
+    model, _ = fitted_ddm_reg
+    in_sample = model.sample_posterior_predictive(
+        dt=ddm_reg_dt, draws=2, safe_mode=False, inplace=False
+    )
+    out_of_sample = model.sample_posterior_predictive(
+        dt=ddm_reg_dt, data=data_ddm_reg, draws=2, safe_mode=False, inplace=False
+    )
+
+    a = in_sample["posterior_predictive"].to_dataset()
+    b = out_of_sample["posterior_predictive"].to_dataset()
+    assert list(a.data_vars) == list(b.data_vars)
+    assert a["rt,response"].dims == b["rt,response"].dims
+    assert a.sizes == b.sizes
+    # HSSM's response dim is the same in every group (bambi calls it `rt_response_dim`)
+    assert a["rt,response"].dims[-1] == "rt,response_dim"
+    assert ddm_reg_dt["observed_data"]["rt,response"].dims[-1] == "rt,response_dim"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("safe_mode", [True, False])
+def test_in_sample_prediction_ignores_stale_predictions_group(
+    fitted_ddm_reg, ddm_reg_dt, safe_mode
+):
+    """A stale bambi ``predictions`` group without the response is not mistaken for draws.
+
+    A prior out-of-sample ``kind="response_params"`` call leaves a ``predictions``
+    group holding only likelihood parameters. A following in-sample
+    ``kind="response"`` call writes to ``posterior_predictive`` and must not try to
+    read the response from the stale group.
+    """
+    model, _ = fitted_ddm_reg
+    stale = xr.Dataset({"v": (("chain", "draw", "__obs__"), np.zeros((1, 1, 3)))})
+    ddm_reg_dt["predictions"] = stale
+    ddm_reg_dt["predictions_constant_data"] = stale
+
+    out = model.sample_posterior_predictive(
+        dt=ddm_reg_dt, draws=2, safe_mode=safe_mode, inplace=False
+    )
+
+    assert "predictions" not in out
+    assert "predictions_constant_data" not in out
+    pps = out["posterior_predictive"].to_dataset()
+    assert list(pps.data_vars) == ["rt,response"]
+    assert pps.sizes["draw"] == 2
+
+
+@pytest.mark.parametrize("data", [None, "cavanagh_test"])
+def test_sample_posterior_predictive_rejects_trace_missing_free_rv(
+    cav_dt, cavanagh_test, data
+):
+    """A trace lacking a free RV fails loudly instead of resampling it from its prior.
+
+    Out of sample, ``pm.sample_posterior_predictive`` would otherwise draw the
+    missing RV from its prior and pass the result off as posterior predictions.
+    """
+    model = build_cav_reg_model(cavanagh_test)
+    cav_dt["posterior"] = (
+        cav_dt["posterior"].to_dataset().drop_vars("v_Intercept_centered")
+    )
+
+    with pytest.raises(ValueError, match=r"\['v_Intercept_centered'\]"):
+        model.sample_posterior_predictive(
+            dt=cav_dt, data=cavanagh_test if data else None, draws=1
+        )
 
 
 @pytest.mark.parametrize("model", ["ddm", "softmax_inv_temperature_2"])
@@ -325,10 +469,8 @@ def test_predict_rejects_new_data_with_fixed_vector_params():
     new_data = model.data.copy()
     new_data["rt"] = new_data["rt"] + 0.5
 
-    # "pps" is the deprecated alias of "response" in Bambi 0.19 and 0.20.
-    for kind in ("response", "pps"):
-        with pytest.raises(ValueError, match="fixed to a vector"):
-            model.predict(idata=_fixed_t_posterior(), kind=kind, data=new_data)
+    with pytest.raises(ValueError, match="fixed to a vector"):
+        model.predict(idata=_fixed_t_posterior(), kind="response", data=new_data)
 
     # The parameters themselves need no fixed-vector value for new rows.
     model.predict(
@@ -388,9 +530,12 @@ def _fixed_t_model_with_covariate():
 
 
 def _fixed_t_covariate_posterior():
-    """Two posterior draws of the free parameters of the model with ``v ~ 1 + x``."""
+    """Two posterior draws of the free parameters of the model with ``v ~ 1 + x``.
+
+    bambi centers ``x``, so the free intercept is ``v_Intercept_centered``.
+    """
     values = {
-        "v_Intercept": [0.4, 0.6],
+        "v_Intercept_centered": [0.4, 0.6],
         "v_x": [0.4, 0.6],
         "a": [1.0, 1.2],
         "z": [0.5, 0.5],

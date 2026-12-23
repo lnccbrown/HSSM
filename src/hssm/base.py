@@ -26,9 +26,8 @@ import pymc as pm
 import pytensor
 import seaborn as sns
 import xarray as xr
-from bambi.model_components import DistributionalComponent
+from bambi.parameters import ConditionalParameter
 from bambi.transformations import transformations_namespace
-from bambi.utils import get_aliased_name
 from formulae import model_description
 from pymc.model.transform.conditioning import do
 from pymc.pytensorf import resolve_backend_compile_kwargs
@@ -82,6 +81,12 @@ _new_sampler_mapping: dict[str, Literal["pymc", "numpyro", "blackjax"]] = {
     "nuts_numpyro": "numpyro",
     "nuts_blackjax": "blackjax",
 }
+
+
+# The bambi rewrite writes out-of-sample predictions (`Model.predict(data=...)`) to
+# these groups instead of `posterior_predictive`. HSSM folds the response draws
+# back into `posterior_predictive` so in- and out-of-sample results look alike.
+_BAMBI_PREDICTIONS_GROUPS = ("predictions", "predictions_constant_data")
 
 
 def _copy_response_config[T: BaseModelConfig | ModelConfig | dict](config: T) -> T:
@@ -531,7 +536,9 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             self.list_params,
             self.link,
             self._parent,
-            obs_dim=self._obs_dim,
+            # bambi sizes the observed response from this, so count every
+            # response column (e.g. `deadline`), not just the simulated ones.
+            obs_dim=len(self.response),
         )
 
         # Targeted statistical-identifiability warnings for common/group or
@@ -816,7 +823,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
 
         if initvals is not None:
             if isinstance(initvals, dict):
-                kwargs["initvals"] = initvals
+                kwargs["initvals"] = self._remap_centered_intercept_initvals(initvals)
             else:
                 if isinstance(initvals, str):
                     if initvals == "map":
@@ -943,6 +950,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
 
         # Subset data vars in posterior
         self._clean_posterior_group(dt=self._inference_obj)
+        self._clean_predictive_datatree(dt=self._inference_obj)
 
         # Opt-in MLflow tracking (hssm.track): params, metrics, artifacts.
         if tracker is not None:
@@ -1026,6 +1034,17 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 # includes the upstream fixes (see hssm._vi_compat, #1056).
                 # Gate on the *resolved* backend: it is a named parameter,
                 # so it never appears in vi_kwargs.
+                #
+                # The bambi rewrite keeps the data and the `__obs__` dim length as
+                # shared variables and derives shapes from them, which the
+                # JAX linker cannot trace. Freeze them to constants for the
+                # fit, as pymc's JAX samplers do (#1328). A user-supplied
+                # `more_replacements` takes precedence entry by entry (pymc
+                # also accepts an explicit `None`, meaning no replacements).
+                vi_kwargs["more_replacements"] = {
+                    **_vi_compat.freeze_shared_data(self.pymc_model),
+                    **(vi_kwargs.get("more_replacements") or {}),
+                }
                 with _vi_compat.static_shape_vi_params():
                     self._vi_approx = pm.fit(
                         n=niter, method=method, backend=backend, **vi_kwargs
@@ -1039,6 +1058,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             if self._vi_approx is not None:
                 _vi_compat.coerce_approx_params_to_numpy(self._vi_approx)
                 self._inference_obj_vi = self._vi_approx.sample(draws)
+                self._clean_predictive_datatree(dt=self._inference_obj_vi)
 
         # Post-processing
         self._clean_posterior_group(dt=cast("DataTree | None", self._inference_obj_vi))
@@ -1072,11 +1092,24 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         # Logic behind which variables to keep:
         # We essentially want to get rid of all the trial-wise variables.
 
-        # We drop all distributional components, IF they are deterministics
+        # We drop all conditional parameters, IF they are deterministics
         # (in which case they will be trial wise systematically)
-        # and we keep distributional components, IF they are
+        # and we keep conditional parameters, IF they are
         # basic random-variables (in which case they should never
         # appear trial-wise).
+
+        # The bambi rewrite also builds every constant marginal parameter (a fixed
+        # `p_outlier`, a fixed `z`, the `0.0` placeholder of a fixed-vector
+        # parameter) as a `pm.Deterministic` and traces it. Older bambi never
+        # stored these, so we drop them too: a constant in the trace only adds
+        # noise rows to `az.summary` and `plot_trace`. Any parameter bambi built
+        # as a deterministic is therefore dropped, regardless of its kind.
+
+        # The `*_Intercept_centered` RVs that the bambi rewrite keeps alongside the
+        # uncentered `*_Intercept` deterministic are deliberately kept: they are
+        # the model's actual free RVs, and bambi's `predict` and
+        # `compute_log_likelihood` (via `pm.compute_deterministics`) raise a
+        # `KeyError` if they are missing from `posterior`.
         if dt is None:
             raise ValueError(
                 "The DataTree object is None. Cannot clean up the posterior group."
@@ -1088,17 +1121,16 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 "Cannot clean up the posterior group."
             )
 
+        deterministic_names = {var_.name for var_ in self.pymc_model.deterministics}
         vars_to_keep = set(dt["posterior"].data_vars.keys()).difference(
-            set(
-                key_
-                for key_ in self.model.distributional_components.keys()
-                if key_ in [var_.name for var_ in self.pymc_model.deterministics]
-            )
+            key_ for key_ in self.model.parameters if key_ in deterministic_names
         )
+        # Drop only bambi's exact `{parent}_mean` alias, not every name containing
+        # `_mean`, so a covariate like `rt_mean` keeps its coefficient (#1378).
         vars_to_keep_clean = [
             var_
             for var_ in vars_to_keep
-            if isinstance(var_, str) and "_mean" not in var_
+            if isinstance(var_, str) and var_ != f"{self._parent}_mean"
         ]
         dt["posterior"] = dt["posterior"].to_dataset()[vars_to_keep_clean]
 
@@ -1108,6 +1140,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         data: pd.DataFrame | None = None,
         inplace: bool = True,
         keep_likelihood_params: bool = False,
+        random_seed: int | np.random.Generator | None = None,
     ) -> DataTree | None:
         """Compute the log likelihood of the model.
 
@@ -1117,7 +1150,13 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             The trace object returned by `HSSM.sample()`. If not provided,
         data : optional
             A pandas DataFrame with values for the predictors that are used to obtain
-            out-of-sample predictions. If omitted, the original dataset is used.
+            out-of-sample predictions. If omitted, the original dataset is used. For
+            hierarchical models, a missing grouping value (`None`, `np.nan`, `pd.NA`)
+            marks an observation of unknown identity, which borrows the coefficients
+            of a randomly chosen fitted group; a non-missing grouping value that was
+            not seen during fitting marks a new group, whose coefficients are drawn
+            from the population-level model. See the how-to guide "Predict for new
+            or unidentified participants".
         inplace : optional
             If `True` will modify dt in-place and append a `log_likelihood` group to
             `dt`. Otherwise, it will return a copy of dt with the predictions
@@ -1127,6 +1166,10 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             on route to getting the log likelihood are kept in the `dt` object.
             Defaults to False. See also the method
             `add_likelihood_parameters_to_datatree`.
+        random_seed : optional
+            Seed for the coefficients generated for new or unidentified groups in
+            `data`. Without it, repeated calls give different log likelihoods for
+            those observations. Fitted groups do not depend on the seed.
 
         Returns
         -------
@@ -1168,6 +1211,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             data,
             inplace,
             compile_mode=compile_mode,
+            random_seed=random_seed,
         )
 
         # clean up posterior:
@@ -1203,17 +1247,53 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         if dt is None:
             if self._inference_obj is None:
                 raise ValueError("No datatree provided and model not yet sampled!")
-            else:
-                dt = self.model._compute_likelihood_params(  # pylint: disable=protected-access
-                    deepcopy(self._inference_obj)
-                    if not inplace
-                    else self._inference_obj
-                )
-        else:
-            dt = self.model._compute_likelihood_params(  # pylint: disable=protected-access
-                deepcopy(dt) if not inplace else dt
-            )
+            dt = self._inference_obj
+
+        if not inplace:
+            dt = deepcopy(dt)
+
+        # bambi evaluates the (trial-wise) likelihood parameters on demand and
+        # adds them to the posterior group.
+        self.model.predict(dt, kind="response_params", inplace=True)
         return dt
+
+    def _pop_response_draws(self, dt: DataTree) -> xr.Dataset:
+        """Remove and return the response draws bambi's ``predict`` wrote to ``dt``.
+
+        In sample, bambi stores them in ``posterior_predictive``. Out of sample
+        (``data`` given), the bambi rewrite stores them, together with the trial-wise
+        likelihood parameters, in ``predictions`` (plus ``predictions_constant_data``).
+        Only the response variable is kept, so both cases yield the same layout.
+        """
+        if "predictions" in dt:
+            draws = dt["predictions"].to_dataset()[[self.response_str]]
+            for group in _BAMBI_PREDICTIONS_GROUPS:
+                if group in dt:
+                    del dt[group]
+            return draws
+        draws = dt["posterior_predictive"].to_dataset()
+        del dt["posterior_predictive"]
+        return draws
+
+    def _check_posterior_has_free_rvs(self, dt: DataTree) -> None:
+        """Raise if `dt`'s posterior lacks a free RV of the current model.
+
+        Out of sample, `pm.sample_posterior_predictive` silently draws a missing
+        free RV from its prior, so a trace sampled from another model (or an
+        older bambi, #1336) would pass prior draws off as posterior predictions.
+        """
+        posterior = set(dt["posterior"].data_vars)
+        missing = sorted(
+            name
+            for name in (rv.name for rv in self.pymc_model.free_RVs)
+            if name not in posterior
+        )
+        if missing:
+            raise ValueError(
+                f"The posterior is missing free random variables of this model: "
+                f"{missing}. Was the trace sampled from a different model or an "
+                "older bambi version? Resample the model, or pass the matching trace."
+            )
 
     def sample_posterior_predictive(
         self,
@@ -1236,6 +1316,18 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         data : optional
             An optional data frame with values for the predictors that are used to
             obtain out-of-sample predictions. If omitted, the original dataset is used.
+            With `kind="response"`, the draws land in `posterior_predictive` either way
+            (bambi's out-of-sample `predictions` groups are folded into it), with one
+            `__obs__` per row of `data`.
+            For hierarchical models with `include_group_specific=True`, a missing
+            grouping value (`None`, `np.nan`, `pd.NA`) marks an observation of
+            unknown identity, which borrows the coefficients of a randomly chosen
+            fitted group; a non-missing grouping value that was not seen during
+            fitting marks a new group, whose coefficients are drawn from the
+            population-level model. With `include_group_specific=False` the
+            grouping value is irrelevant, since all group-specific effects are set
+            to zero. See the how-to guide "Predict for new or unidentified
+            participants".
         inplace : optional
             If `True` will modify datatree in-place and append a `posterior_predictive`
             group to `datatree`. Otherwise, it will return a copy of datatree with the
@@ -1247,10 +1339,11 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         kind: optional
             Indicates the type of prediction required. Can be `"response_params"` or
             `"response"`. The first returns draws from the posterior distribution of the
-            likelihood parameters, while the latter returns the draws from the posterior
-            predictive distribution (i.e. the posterior probability distribution for a
-            new observation) in addition to the posterior distribution. Defaults to
-            "response_params".
+            likelihood parameters (added to `posterior` in sample, or to a `predictions`
+            group when `data` is given, as bambi returns them), while the latter returns
+            the draws from the posterior predictive distribution (i.e. the posterior
+            probability distribution for a new observation) in addition to the posterior
+            distribution. Defaults to "response".
         draws: optional
             The number of samples to draw from the posterior predictive distribution
             from each chain.
@@ -1273,7 +1366,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         Raises
         ------
         ValueError
-            If the model has not been sampled yet and datatree is not provided.
+            If the model has not been sampled yet and datatree is not provided, or
+            if the posterior lacks a free random variable of the model.
         ValueError
             If `data` other than the model's own data is given with
             `kind="response"` and a parameter is fixed to a vector, which has
@@ -1303,6 +1397,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 _logger.warning(
                     "pre-existing posterior_predictive group deleted from datatree."
                 )
+
+        self._check_posterior_has_free_rvs(dt)
 
         if self._check_extra_fields(data):
             self._update_extra_fields(data)
@@ -1335,7 +1431,17 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             dt_copy["posterior"] = dt["posterior"].isel(draw=draws)
 
         if kind == "response":
-            # If we run kind == 'response' we actually run the observation RV
+            # If we run kind == 'response' we actually run the observation RV.
+            # `.predict()` is always called in place on `dt_copy`, whose posterior
+            # holds the (sub-sampled) draws; the response draws are then collected
+            # from wherever bambi wrote them and attached as `posterior_predictive`.
+            # Clear any output groups left over from earlier `predict` calls (e.g.
+            # a `predictions` group of likelihood parameters from an out-of-sample
+            # `kind="response_params"` call) so `_pop_response_draws` only sees
+            # what this call writes.
+            for group in ("posterior_predictive", *_BAMBI_PREDICTIONS_GROUPS):
+                if group in dt_copy:
+                    del dt_copy[group]
             if safe_mode:
                 # safe mode splits the draws into chunks of 10 to avoid
                 # memory issues (TODO: Figure out the source of memory issues)
@@ -1360,60 +1466,31 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                         include_group_specific,
                         random_seed=chunk_seed,
                     )
-                    posterior_predictive_list.append(dt_copy["posterior_predictive"])
-
-                if inplace:
-                    dt["posterior_predictive"] = xr.concat(  # pyrefly: ignore[no-matching-overload]
-                        posterior_predictive_list,  # type: ignore[arg-type]
-                        dim="draw",
-                    )
-                    # for inplace, we don't return anything
-                    return None
-                else:
-                    # Reassign original posterior to dt_copy
-                    dt_copy["posterior"] = dt["posterior"]
-                    # Add new posterior predictive group to dt_copy
-                    if "posterior_predictive" in dt_copy:
-                        del dt_copy["posterior_predictive"]
-                    dt_copy["posterior_predictive"] = xr.concat(  # pyrefly: ignore[no-matching-overload]
-                        posterior_predictive_list,  # type: ignore[arg-type]
-                        dim="draw",
-                    )
-                    return dt_copy
+                    posterior_predictive_list.append(self._pop_response_draws(dt_copy))
+                posterior_predictive = xr.concat(posterior_predictive_list, dim="draw")
             else:
-                if inplace:
-                    # If not safe-mode
-                    # We call .predict() directly without any
-                    # chunking of data.
+                self.model.predict(
+                    dt_copy,
+                    kind,
+                    data,
+                    True,
+                    include_group_specific,
+                    random_seed=random_seed,
+                )
+                posterior_predictive = self._pop_response_draws(dt_copy)
 
-                    # .predict() is called on the copy of dt
-                    # since we still subsampled (or assigned) the draws
-                    self.model.predict(
-                        dt_copy,
-                        kind,
-                        data,
-                        True,
-                        include_group_specific,
-                        random_seed=random_seed,
-                    )
-
-                    # posterior predictive group added to dt
-                    dt["posterior_predictive"] = dt_copy["posterior_predictive"]
-                    # don't return anything if inplace
-                    return None
-                else:
-                    # Not safe mode and not inplace
-                    # Function acts as very thin wrapper around
-                    # .predict(). It just operates on the
-                    # dt_copy object
-                    return self.model.predict(
-                        dt_copy,
-                        kind,
-                        data,
-                        False,
-                        include_group_specific,
-                        random_seed=random_seed,
-                    )
+            if inplace:
+                target = dt
+            else:
+                # Reassign original posterior to dt_copy
+                dt_copy["posterior"] = dt["posterior"]
+                target = dt_copy
+            for group in ("posterior_predictive", *_BAMBI_PREDICTIONS_GROUPS):
+                if group in target:
+                    del target[group]
+            target["posterior_predictive"] = posterior_predictive
+            self._clean_predictive_datatree(dt=target)
+            return None if inplace else target
         elif kind == "response_params":
             # If kind == 'response_params', we don't need to run the RV directly,
             # there shouldn't really be any significant memory issues here,
@@ -1569,8 +1646,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         other columns do not matter. The plotting functions pass
         `data=self.data`, which is accepted.
         """
-        # Bambi 0.19 and 0.20 still accept "pps", a deprecated alias of "response".
-        if data is None or kind not in ("response", "pps"):
+        if data is None or kind != "response":
             return
         fixed_vector_names = [
             name
@@ -1636,8 +1712,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             Values for the PyMC model's free variables, by name, as listed by
             `{rv.name for rv in model.pymc_model.free_RVs}`: for example
             `v_Intercept`, `v_x`, `v_1|participant_id_sigma`, and
-            `v_1|participant_id` (with `noncentered=False`) or
-            `v_1|participant_id_offset` (with `noncentered=True`). A term with
+            `v_1|participant_id` (on its original scale, also with
+            `noncentered=True`). A term with
             several columns takes one value per column, e.g. `"v_stim": [0.4, -0.1]`
             for the non-reference levels of `stim`, and a group-specific term one
             value per group. Intercepts are on the original scale of the
@@ -1661,6 +1737,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             the `prior_predictive` group the responses), and the intervened model if
             `return_model` is True.
         """
+        params = self._center_do_intercepts(params)
         if strict:
             unfixed = sorted(
                 {rv.name for rv in self.pymc_model.free_RVs}.difference(params)
@@ -1670,7 +1747,6 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                     "`strict=True`, but these free variables are not in `params` "
                     f"and would be drawn from their priors: {unfixed}"
                 )
-        params = self._center_do_intercepts(params)
         do_model = do(
             self.pymc_model, cast("Mapping[str | TensorVariable, Any]", params)
         )
@@ -1685,28 +1761,25 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
     def _center_do_intercepts(self, params: dict[str, Any]) -> dict[str, Any]:
         """Translate original-scale intercepts in `params` to the centered design.
 
-        With bambi's `center_predictors=True`, the PyMC intercept of a component with
-        common predictors belongs to the centered design, and bambi adds the
-        centering back only when it reports a posterior. Fixing that variable to an
-        original-scale value would therefore simulate a different intercept. This
-        adds `mean(X) @ slopes` to each fixed intercept, the inverse of bambi's
-        `Model._re_center_intercept`.
+        With bambi's `center_predictors=True`, the free variable of an intercept
+        with common predictors is `<label>_centered`, and `<label>` is a
+        deterministic that adds the centering back. Fixing `<label>` would leave the
+        likelihood untouched, so this fixes `<label>_centered` to
+        `value + mean(X) @ slopes` instead, the inverse of bambi's uncentering.
         """
-        if not self.model.center_predictors or self.model.backend is None:
-            return params
         params = dict(params)
-        for pymc_component in self.model.backend.distributional_components.values():
-            component = pymc_component.component
-            x = pymc_component.design_matrix_without_intercept
-            if not (component.intercept_term and component.common_terms):
+        for parameter in self.model.parameters.values():
+            if not isinstance(parameter, ConditionalParameter):
                 continue
-            if x is None:
+            intercept_term = parameter.intercept_term
+            intercept = getattr(intercept_term, "label", None)
+            centered = f"{intercept}_centered"
+            if intercept not in params or centered not in self.pymc_model.named_vars:
                 continue
-            intercept = get_aliased_name(component.intercept_term)
-            if intercept not in params:
-                continue
-            slopes = [get_aliased_name(t) for t in component.common_terms.values()]
+            common_terms = list(parameter.common_terms.values())
+            slopes = [term.label for term in common_terms]
             unfixed = [s for s in slopes if s not in params]
+            value = np.asarray(params.pop(intercept), dtype=float)
             if unfixed:
                 _logger.warning(
                     "%s is fixed but %s are not, so %s is applied to the centered "
@@ -1717,14 +1790,19 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                     unfixed,
                     intercept,
                 )
-                continue
-            coefs = np.concatenate(
-                [np.atleast_1d(np.asarray(params[s], dtype=float)) for s in slopes]
-            )
-            centered = np.asarray(params[intercept], dtype=float) + (
-                np.asarray(x).mean(0) @ coefs
-            )
-            params[intercept] = centered.astype(self.pymc_model[intercept].dtype)
+            else:
+                coefs = np.concatenate(
+                    [np.atleast_1d(np.asarray(params[s], dtype=float)) for s in slopes]
+                )
+                x = np.concatenate(
+                    [
+                        np.asarray(term.data, dtype=float).reshape(len(term.data), -1)
+                        for term in common_terms
+                    ],
+                    axis=1,
+                )
+                value = value + x.mean(0) @ coefs
+            params[centered] = value.astype(self.pymc_model[centered].dtype)
         return params
 
     def sample_prior_predictive(
@@ -1767,8 +1845,21 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         # Bambi >= 0.17 renamed kind="mean" to kind="response_params".
         self.model.predict(prior_predictive, kind="response_params", inplace=True)
 
-        # clean
-        prior_predictive["prior"] = prior_predictive["posterior"]
+        # clean: the bambi rewrite traces fixed parameters (e.g. `p_outlier`) as
+        # constant deterministics; forward sampling from `prior` rejects them (#1329).
+        deterministic_names = {var_.name for var_ in self.pymc_model.deterministics}
+        prior_predictive["prior"] = (
+            prior_predictive["posterior"]
+            .to_dataset()
+            .drop_vars(
+                [
+                    name
+                    for name in self.model.marginal_parameters
+                    if name in deterministic_names
+                ],
+                errors="ignore",
+            )
+        )
         del prior_predictive["posterior"]
 
         if self._inference_obj is None:
@@ -2257,11 +2348,11 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 continue
             output.append(f"{param.name}:")
 
-            component = self.model.components[param.name]
+            component = self.model.parameters[param.name]
 
             # Regression case:
             if param.is_regression:
-                assert isinstance(component, DistributionalComponent)
+                assert isinstance(component, ConditionalParameter)
                 output.append(f"    Formula: {param.formula}")
                 output.append("    Priors:")
                 intercept_term = component.intercept_term
@@ -2485,7 +2576,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
         return var_names
 
     def _clean_predictive_datatree(self, dt: DataTree | None) -> DataTree:
-        """Normalize generated response names and dimensions.
+        """Normalize bambi's response names and dimensions in every group of `dt`.
 
         Parameters
         ----------
@@ -2501,7 +2592,9 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             raise ValueError("Please provide a DataTree (traces) object.")
 
         response_mean = f"{self.response_str}_mean"
-        raw_response_dim = f"{self.response_str}_extra_dim_0"
+        # bambi names a vector response's dim after its response term, which for
+        # `c(rt, response)` is `rt_response_dim`; HSSM exposes `rt,response_dim`.
+        raw_response_dim = f"{self.model.response_term.name}_dim"
         response_dim = f"{self.response_str}_dim"
         for group in dt.groups:
             if group == "/":
@@ -2510,10 +2603,7 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             rename = {}
             if response_mean in dataset.data_vars and self._parent not in dataset:
                 rename[response_mean] = self._parent
-            if group.rsplit("/", maxsplit=1)[-1] in {
-                "posterior_predictive",
-                "prior_predictive",
-            } and (
+            if raw_response_dim != response_dim and (
                 raw_response_dim in dataset.dims or raw_response_dim in dataset.coords
             ):
                 rename[raw_response_dim] = response_dim
@@ -2540,6 +2630,17 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
             # strip name of `_log__` and `_interval__` suffixes
             name_tmp = name_.replace("_log__", "").replace("_interval__", "")
 
+            # When a formula has common predictors, the bambi rewrite centers them
+            # and names the free intercept RV `<param>_Intercept_centered`;
+            # `<param>_Intercept` becomes a Deterministic. The centered RV is
+            # the one old bambi fit under the uncentered name, so it takes the
+            # `<param>_Intercept` default.
+            settings_key = (
+                name_tmp.removesuffix("_centered")
+                if name_tmp.endswith("_Intercept_centered")
+                else name_tmp
+            )
+
             # We need to check if the parameter is actually backed by
             # a regression.
 
@@ -2560,8 +2661,8 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 param_link_setting = None
             else:
                 param_link_setting = self.link_settings
-            if name_tmp in initval_settings[param_link_setting].keys():
-                if self._check_if_initval_user_supplied(name_tmp):
+            if settings_key in initval_settings[param_link_setting].keys():
+                if self._check_if_initval_user_supplied(settings_key):
                     _logger.info(
                         "User supplied initial value detected for %s, \n"
                         " skipping overwrite with default value.",
@@ -2574,13 +2675,44 @@ class HSSMBase(ABC, DataValidatorMixin, MissingDataMixin):
                 # values only; under any other link the value is link-space,
                 # whichever table it came from, and any user-supplied value
                 # was already skipped above).
-                value = initval_settings[param_link_setting][name_tmp]
+                value = initval_settings[param_link_setting][settings_key]
                 if not param.is_regression or link_name == "identity":
                     value = _clamp_default_initval_to_bounds(
                         value, name_tmp, param.bounds
                     )
                 dtype = self._initvals[name_tmp].dtype
                 self._initvals[name_tmp] = np.array(value).astype(dtype)
+
+    def _remap_centered_intercept_initvals(self, initvals: dict) -> dict:
+        """Move user initvals from a `<param>_Intercept` deterministic to its RV.
+
+        With common predictors, the bambi rewrite samples `<param>_Intercept_centered`
+        and makes `<param>_Intercept` a Deterministic. PyMC silently ignores
+        initvals keyed on a Deterministic, so remap them to the centered RV, the
+        same way `_postprocess_initvals_deterministic` remaps HSSM's defaults.
+        The two intercepts coincide when the slopes start at 0 (HSSM's default).
+        """
+        free_rv_names = {rv.name for rv in self.pymc_model.free_RVs}
+        remapped = {}
+        for key, value in initvals.items():
+            centered = f"{key}_centered"
+            if (
+                isinstance(key, str)
+                and key.endswith("_Intercept")
+                and centered in free_rv_names
+                and centered not in initvals
+            ):
+                _logger.info(
+                    "Initial value for %s applied to %s: %s is a deterministic "
+                    "because the predictors of its parameter are centered.",
+                    key,
+                    centered,
+                    key,
+                )
+                remapped[centered] = value
+            else:
+                remapped[key] = value
+        return remapped
 
     def _get_prefix(self, name_str: str) -> str:
         """Resolve parameter prefix, handling underscore-containing RL param names.

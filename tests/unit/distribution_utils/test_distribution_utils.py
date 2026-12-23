@@ -1043,15 +1043,13 @@ def _free_rv_names(hash_seed: str) -> dict[str, list[str]]:
 
 
 def test_free_rv_order_does_not_depend_on_the_hash_seed():
-    """bambi orders the auxiliary parameters as a set; the family keeps list_params.
+    """Free RVs come in the same order under any hash seed.
 
-    With bambi's set, the DDM (SSMFamily) gives ['z', 'a', 't', 'v'] under hash
-    seed 1 and ['t', 'z', 'a', 'v'] under seed 2, and the choice-only model
-    (OrderedFamily) puts logit2 before logit1, so a seeded sample() differs
-    between processes.
+    bambi before 0.22 ordered the auxiliary parameters as a set, so the order
+    (and a seeded sample()) changed between processes (#1492).
     """
     expected = {
-        "ddm": ["a", "z", "t", "v"],
+        "ddm": ["a", "t", "z", "v"],
         "softmax_inv_temperature_3": ["logit1", "logit2", "beta"],
     }
     assert _free_rv_names("1") == _free_rv_names("2") == expected

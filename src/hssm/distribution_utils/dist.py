@@ -7,7 +7,6 @@ generation ops.
 
 import logging
 from collections.abc import Callable, Sequence
-from functools import partial
 from os import PathLike
 from typing import Any, Literal, Protocol, cast, get_args
 
@@ -16,7 +15,7 @@ import numpy as np
 import pymc as pm
 import pytensor
 import pytensor.tensor as pt
-from bambi.backend.utils import get_distribution_from_prior
+from bambi.backend.pymc.utils import get_distribution_from_prior
 from pytensor.tensor.random.op import RandomVariable
 from ssms.config import ModelConfigBuilder
 from ssms.hssm_support import (
@@ -1075,7 +1074,8 @@ def make_family(
         Whether the model is choice-only. Choice-only draws have no (rt, response)
         axis, so the family must not add one to the posterior predictive coords.
     obs_dim
-        Number of physical response columns in posterior-predictive draws.
+        Number of observed response columns (including e.g. ``deadline``). With
+        more than one, bambi gives the response a vector dimension.
 
     Returns
     -------
@@ -1096,31 +1096,15 @@ def make_family(
     return family
 
 
-class OrderedFamily(bmb.Family):
-    """A bmb.Family whose auxiliary parameters keep the likelihood's order.
-
-    bambi returns them as a set, so the components that bambi builds from them,
-    and the free random variables of the PyMC model, follow Python's string-hash
-    seed. NUTS then explores a different ordering in each process, and a seeded
-    ``sample()`` gives different draws (#1492). Drop this override once the bambi
-    floor reaches a release that keeps the order
-    (bambinos/bambi#1091).
-    """
-
-    @property
-    def auxiliary_parameters(self):
-        """Get the likelihood's parameters other than the parent, in order."""
-        parent = self.likelihood.parent
-        return [param for param in self.likelihood.params if param != parent]
-
-
-class SSMFamily(OrderedFamily):
+class SSMFamily(bmb.Family):
     """Extends bmb.Family to get around the dimensionality mismatch."""
 
     def __init__(self, name, likelihood, link, obs_dim: int = 2):
         super().__init__(name, likelihood, link)
-        if obs_dim > 1:
-            self.create_extra_pps_coord = partial(np.arange, obs_dim)
+        # Bambi treats `RESPONSE_NDIM > 0` as a vector response: it appends the
+        # response coord to the response's dims and creates that coord. A
+        # choice-only response (`obs_dim == 1`) is a scalar per trial.
+        self.RESPONSE_NDIM = 1 if obs_dim > 1 else 0
 
 
 def make_likelihood_callable(

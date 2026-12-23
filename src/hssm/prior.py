@@ -10,15 +10,14 @@ bmb.Prior but adds the following:
 """
 
 from collections.abc import Callable
-from copy import deepcopy
+from copy import copy, deepcopy
 from statistics import mean
 from typing import Any
 
 import bambi as bmb
 import numpy as np
 import pymc as pm
-from bambi.backend.utils import get_distribution
-from bambi.priors.prior import format_arg
+from bambi.backend.pymc.utils import get_distribution
 
 pymc_dist_args = ["rng", "initval", "dims", "observed", "total_size", "transform"]
 
@@ -88,18 +87,12 @@ class Prior(bmb.Prior):  # noqa: PLW1641
 
     def __str__(self) -> str:
         """Create the printout of the object."""
-        args = self._args if self.is_truncated else self.args
-        args_str = ", ".join(
-            [
-                (
-                    f"{k}: {format_arg(v, 4)}"
-                    if not isinstance(v, type(self))
-                    else f"{k}: {v}"
-                )
-                for k, v in args.items()
-            ]
-        )
-        return f"{self.name}({args_str})"
+        if not self.is_truncated:
+            return super().__str__()
+        # Truncation moves the user's arguments to `_args`; display those.
+        shown = copy(self)
+        shown.args = self._args
+        return bmb.Prior.__str__(shown)
 
     def __repr__(self) -> str:
         """Create the string representation of the object."""
@@ -163,18 +156,21 @@ def _make_truncated_dist(
     Returns
     -------
     Callable
-        A distribution (TensorVariable) created with pm.Truncated().
+        A distribution (TensorVariable) created with pm.Truncated(). Like a PyMC
+        distribution class, it accepts ``name`` plus keyword arguments such as
+        ``dims`` and ``shape``, which bambi (>= 0.20) passes when it builds the
+        RV inside the model graph.
     """
     truncated_kwargs = {k: kwargs.pop(k) for k in pymc_dist_args if k in kwargs}
 
-    def TruncatedDist(name):
+    def TruncatedDist(name, **call_kwargs):
         dist = get_distribution(dist_name).dist(**kwargs)
         return pm.Truncated(
             name=name,
             dist=dist,
             lower=lower_bound if np.isfinite(lower_bound) else None,
             upper=upper_bound if np.isfinite(upper_bound) else None,
-            **truncated_kwargs,
+            **{**truncated_kwargs, **call_kwargs},
         )
 
     return TruncatedDist

@@ -244,20 +244,28 @@ def _(
         """Return exact free-RV names; do not infer component names by splitting."""
         return {variable.name for variable in model.pymc_model.free_RVs}
 
+    def noncentered_rv_names(model):
+        """Return the free RVs Bambi samples standardized (non-centered)."""
+        return {
+            variable.name
+            for variable, transform in model.pymc_model.rvs_to_transforms.items()
+            if getattr(transform, "name", None) == "locscale"
+        }
+
     def group_term_structure(model, parameter, term):
         """Summarize one exact group key in the built PyMC graph."""
         _prefix = f"{parameter}_{term}"
         _free = free_rv_names(model)
+        _noncentered = noncentered_rv_names(model)
         _prior = model.params[parameter].prior[term]
         return {
             "parameter": parameter,
             "group term": term,
             "prior override": getattr(_prior, "noncentered", None),
             "effective form": (
-                "non-centered" if f"{_prefix}_offset" in _free else "centered"
+                "non-centered" if _prefix in _noncentered else "centered"
             ),
-            "direct group RV": _prefix in _free,
-            "offset RV": f"{_prefix}_offset" in _free,
+            "group RV": _prefix in _free,
             "free mu RV": f"{_prefix}_mu" in _free,
             "free sigma RV": f"{_prefix}_sigma" in _free,
             "disconnected RVs": ", ".join(find_disconnected_free_rvs(model.pymc_model))
@@ -282,6 +290,7 @@ def _(
         free_rv_names,
         group_term_structure,
         model_graph,
+        noncentered_rv_names,
     )
 
 
@@ -347,18 +356,25 @@ def _(group_term_structure, parameterization_models, pd):
             "model setting",
             "parameter",
             "effective form",
-            "direct group RV",
-            "offset RV",
+            "group RV",
             "free mu RV",
             "disconnected RVs",
         ]
     ]
-    assert parameterization_table.loc[
-        parameterization_table["model setting"] == "scalar True", "offset RV"
-    ].all()
-    assert parameterization_table.loc[
-        parameterization_table["model setting"] == "scalar False", "direct group RV"
-    ].all()
+    assert (
+        parameterization_table.loc[
+            parameterization_table["model setting"] == "scalar True", "effective form"
+        ]
+        .eq("non-centered")
+        .all()
+    )
+    assert (
+        parameterization_table.loc[
+            parameterization_table["model setting"] == "scalar False", "effective form"
+        ]
+        .eq("centered")
+        .all()
+    )
     _dict_rows = parameterization_table[
         parameterization_table["model setting"] == "dict: v=False; a omitted"
     ].set_index("parameter")
@@ -382,7 +398,8 @@ def _(mo):
     mo.md("""
     In the dictionary case, `v_1|participant_id` is sampled directly because
     `v` is centered. The missing `a` key takes Bambi's default `True`, so
-    `a_1|participant_id_offset` is sampled and multiplied by its scale. Neither
+    `a_1|participant_id` is sampled on a standardized scale, divided by its
+    scale through a transform. Neither
     graph contains a group `mu`: these are zero-mean deviations around their
     matching common intercepts.
 
@@ -406,7 +423,7 @@ def _(mo):
 
 
 @app.cell
-def _(assert_connected, build_model, free_rv_names, hssm):
+def _(assert_connected, build_model, free_rv_names, hssm, noncentered_rv_names):
     zero_mean_noncentered_prior = hssm.Prior(
         "Normal",
         mu=0.0,
@@ -427,7 +444,7 @@ def _(assert_connected, build_model, free_rv_names, hssm):
     )
     _override_free = free_rv_names(override_model)
     assert not override_messages
-    assert "v_1|participant_id_offset" in _override_free
+    assert "v_1|participant_id" in noncentered_rv_names(override_model)
     assert "v_1|participant_id_mu" not in _override_free
     assert_connected(override_model)
     return override_model, zero_mean_noncentered_prior
@@ -452,8 +469,8 @@ def _(model_graph, override_model):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md("""
-    The graph contains the group scale and standard-normal offset, but no
-    `v_1|participant_id_mu`. This is not an orphan-removal trick: zero is the
+    The graph contains the group scale and the group coefficients, sampled on a
+    standardized scale, but no `v_1|participant_id_mu`. This is not an orphan-removal trick: zero is the
     intended location because the common `v_Intercept` owns the population mean.
 
     The complete resolution order is:
@@ -504,9 +521,11 @@ def _(mo):
 
     ## Incompatible explicit non-centered locations fail before build
 
-    A free group mean and a fixed nonzero group mean would both be omitted from
-    Bambi's `offset * sigma` construction. HSSM therefore rejects both before a
-    PyMC model exists.
+    Bambi releases before its rewrite built a non-centered term as
+    `offset * sigma`, which omitted a free or fixed nonzero group mean. HSSM
+    therefore rejects both before a PyMC model exists. The rewrite keeps the
+    group mean, so this guard will be removed in a later release
+    ([#1594](https://github.com/lnccbrown/HSSM/issues/1594)).
     """)
     return
 
@@ -563,13 +582,13 @@ def _(expect_model_error, hssm, pd):
                 "explicit group mu": "Normal hyperprior (free)",
                 "effective setting": "non-centered",
                 "HSSM result": "ValueError before Bambi/PyMC build",
-                "reason": "Bambi would create mu but omit it from offset * sigma",
+                "reason": "pre-rewrite Bambi omitted mu from offset * sigma",
             },
             {
                 "explicit group mu": "1.0 (fixed nonzero)",
                 "effective setting": "non-centered",
                 "HSSM result": "ValueError before Bambi/PyMC build",
-                "reason": "Bambi would ignore the requested location",
+                "reason": "pre-rewrite Bambi ignored the requested location",
             },
         ]
     )
@@ -610,7 +629,7 @@ def _(mo):
 
 
 @app.cell
-def _(assert_connected, build_model, free_rv_names):
+def _(assert_connected, build_model, free_rv_names, noncentered_rv_names):
     _group_only_include = [
         {
             "name": "v",
@@ -627,7 +646,7 @@ def _(assert_connected, build_model, free_rv_names):
     assert _owner_prior.noncentered is False
     assert "v_theta|participant_id" in _owner_free
     assert "v_theta|participant_id_mu" in _owner_free
-    assert "v_theta|participant_id_offset" not in _owner_free
+    assert "v_theta|participant_id" not in noncentered_rv_names(generated_owner_model)
     assert len(generated_owner_messages) == 1
     assert "generated location-bearing group-only term" in generated_owner_messages[0]
     assert "Explicit priors were not changed" in generated_owner_messages[0]
@@ -645,7 +664,8 @@ def _(generated_owner_messages, mo):
     ```
 
     In the graph, `v_theta|participant_id_mu` and the scale both feed the direct
-    group coefficient. There is no offset and no disconnected node.
+    group coefficient, which is sampled directly (centered). There is no
+    disconnected node.
     """)
     return
 
@@ -830,7 +850,7 @@ def _(expect_model_error, pd):
         a=1.5,
         noncentered={"vv": True},
     )
-    assert "Unknown component name(s)" in unknown_key_error
+    assert "Unknown parameter name(s)" in unknown_key_error
     assert "['a', 't', 'v', 'z']" in unknown_key_error
     unknown_key_table = pd.DataFrame(
         [
